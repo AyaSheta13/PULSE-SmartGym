@@ -7,31 +7,56 @@ import kotlinx.coroutines.flow.Flow
 
 sealed interface BleTransportEvent {
     data class DeviceDiscovered(val device: DeviceDescriptor) : BleTransportEvent
-    data class GattConnected(val deviceId: String, val deviceName: String?) : BleTransportEvent
-    data class MtuNegotiated(val mtu: Int, val maxPayloadBytes: Int) : BleTransportEvent
-    data class ServicesDiscovered(val serviceUuids: List<String>) : BleTransportEvent
-    data class NotificationsSubscribed(val characteristicUuid: String) : BleTransportEvent
+    data class GattConnected(
+        val deviceId: String,
+        val deviceName: String?,
+        val connectionToken: Long = 0L,
+    ) : BleTransportEvent
+    data class MtuNegotiated(
+        val mtu: Int,
+        val maxPayloadBytes: Int,
+        val connectionToken: Long = 0L,
+    ) : BleTransportEvent
+    data class ServicesDiscovered(
+        val serviceUuids: List<String>,
+        val connectionToken: Long = 0L,
+    ) : BleTransportEvent
+    data class NotificationsSubscribed(
+        val characteristicUuid: String,
+        val connectionToken: Long = 0L,
+    ) : BleTransportEvent
     data class NotificationReceived(
         val characteristicUuid: String,
         val payload: ByteArray,
         val receivedAtEpochMs: Long = System.currentTimeMillis(),
+        val connectionToken: Long = 0L,
     ) : BleTransportEvent
     data class CharacteristicRead(
         val characteristicUuid: String,
         val payload: ByteArray,
         val receivedAtEpochMs: Long = System.currentTimeMillis(),
+        val connectionToken: Long = 0L,
     ) : BleTransportEvent
     data class CommandWriteCompleted(
         val characteristicUuid: String,
         val payload: ByteArray,
         val success: Boolean,
         val status: Int,
+        val connectionToken: Long = 0L,
     ) : BleTransportEvent
-    data class Disconnected(val status: Int, val unexpected: Boolean) : BleTransportEvent
-    data class TransportOverflow(val droppedNotifications: Long) : BleTransportEvent
+    data class Disconnected(
+        val status: Int,
+        val unexpected: Boolean,
+        val connectionToken: Long = 0L,
+    ) : BleTransportEvent
+    data class TransportOverflow(
+        val droppedNotifications: Long,
+        val connectionToken: Long = 0L,
+    ) : BleTransportEvent
     data class Error(
         val error: DeviceOperationError,
         val message: String,
+        val connectionToken: Long = 0L,
     ) : BleTransportEvent
 }
 

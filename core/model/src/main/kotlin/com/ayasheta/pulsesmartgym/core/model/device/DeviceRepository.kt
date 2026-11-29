@@ -14,6 +14,8 @@ interface DeviceRepository {
     val diagnostics: StateFlow<HardwareDiagnosticsSnapshot>
     val imuSamples: Flow<ImuSample>
         get() = emptyFlow()
+    val measurementInputs: Flow<ImuMeasurementInput>
+        get() = emptyFlow()
     val deviceStatus: StateFlow<ImuDeviceStatus?>
         get() = MutableStateFlow(null)
 

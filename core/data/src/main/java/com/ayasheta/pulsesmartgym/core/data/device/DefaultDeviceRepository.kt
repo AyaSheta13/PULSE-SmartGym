@@ -65,6 +65,14 @@ class DefaultDeviceRepository(
             }
         }
 
+    override val measurementInputs: Flow<com.ayasheta.pulsesmartgym.core.model.device.ImuMeasurementInput> = _activeProviderType
+        .flatMapLatest { provider ->
+            when (provider) {
+                DeviceProviderType.REAL_BLE -> realBleDataSource.measurementInputs
+                DeviceProviderType.SIMULATED -> emptyFlow()
+            }
+        }
+
     override val deviceStatus: StateFlow<ImuDeviceStatus?> = realBleDataSource.deviceStatus
 
     override val diagnostics: StateFlow<HardwareDiagnosticsSnapshot> = combine(

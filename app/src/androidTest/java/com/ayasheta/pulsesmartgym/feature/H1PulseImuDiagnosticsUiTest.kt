@@ -5,6 +5,8 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.ayasheta.pulsesmartgym.core.data.device.DefaultDeviceRepository
 import com.ayasheta.pulsesmartgym.core.data.device.FakeDeviceDataSource
@@ -145,6 +147,40 @@ class H1PulseImuDiagnosticsUiTest {
         }
         composeRule.onNodeWithText("Raw IMU Telemetry Only (Auto-Tracking Disabled in H2)").assertIsDisplayed()
         composeRule.onNodeWithText("Start Manual Workout").assertIsDisplayed()
+    }
+
+    @Test
+    fun diagnosticsScreen_h3SyntheticReplay_processesSamplesAndCountsRep() {
+        val transport = UiTestRawTransport()
+        val realSource = RealBleDeviceDataSource(
+            transport = transport,
+            initialConfig = BleProtocolConfig.pulseImuV1Config(),
+        )
+        val repo = DefaultDeviceRepository(
+            fakeDataSource = FakeDeviceDataSource(),
+            realBleDataSource = realSource,
+        )
+        repo.selectProvider(DeviceProviderType.REAL_BLE)
+
+        composeRule.setContent {
+            PulseTheme {
+                HardwareDiagnosticsScreen(
+                    deviceRepository = repo,
+                    realBleDeviceDataSource = realSource,
+                    onBackClick = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("button_diag_replay_h3").performScrollTo().performClick()
+        composeRule.waitUntil(5_000) {
+            runCatching {
+                composeRule.onNodeWithTag("diag_h3_samples").assertTextContains("300 / 0")
+                composeRule.onNodeWithTag("diag_h3_reps").assertTextContains("1 (1/0/0)")
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithTag("diag_h3_fsm_phase").assertIsDisplayed()
     }
 
     private fun String.hexToBytes(): ByteArray =

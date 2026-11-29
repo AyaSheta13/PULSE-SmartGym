@@ -58,6 +58,21 @@ data class ImuDiscontinuityEvent(
     val missingPackets: Long = 0L,
 )
 
+sealed interface ImuMeasurementInput {
+    val connectionGeneration: Long
+    val streamEpoch: Long
+
+    data class Sample(val sample: ImuSample) : ImuMeasurementInput {
+        override val connectionGeneration: Long get() = sample.connectionGeneration
+        override val streamEpoch: Long get() = sample.streamEpoch
+    }
+
+    data class Discontinuity(val event: ImuDiscontinuityEvent) : ImuMeasurementInput {
+        override val connectionGeneration: Long get() = event.connectionGeneration
+        override val streamEpoch: Long get() = event.streamEpoch
+    }
+}
+
 data class ImuSampleQuality(
     val imuError: Boolean,
     val saturated: Boolean,

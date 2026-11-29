@@ -1,0 +1,15 @@
+{
+  "n_samples": 1200,
+  "gyro_bias": [
+    1.803639,
+    -1.116832,
+    0.900524
+  ],
+  "final_pitch_deg": -68.478109,
+  "final_roll_deg": 72.107385,
+  "online_peaks": 3,
+  "fsm_reps": 3,
+  "fsm_incomplete": 0,
+  "win0_ax_mean": 9.174506,
+  "win0_pitch_range": 0.358803
+}

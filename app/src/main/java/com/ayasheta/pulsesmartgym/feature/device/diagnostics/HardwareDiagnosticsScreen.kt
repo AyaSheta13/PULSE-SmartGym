@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ayasheta.pulsesmartgym.core.data.device.RealBleDeviceDataSource
 import com.ayasheta.pulsesmartgym.core.data.device.ble.BleProtocolConfig
+import com.ayasheta.pulsesmartgym.core.data.motion.PulseMotionProcessingEngine
 import com.ayasheta.pulsesmartgym.core.designsystem.component.button.Button as PulsePrimaryButton
 import com.ayasheta.pulsesmartgym.core.designsystem.theme.PulseTheme
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceConnectionState
@@ -62,7 +63,10 @@ import com.ayasheta.pulsesmartgym.core.model.device.DeviceRepository
 import com.ayasheta.pulsesmartgym.core.model.device.HardwareDataOrigin
 import com.ayasheta.pulsesmartgym.core.model.device.HardwareDiagnosticsSnapshot
 import com.ayasheta.pulsesmartgym.core.model.device.ImuSample
+import com.ayasheta.pulsesmartgym.core.model.device.ImuSampleQuality
 import com.ayasheta.pulsesmartgym.core.model.device.PulseImuCommand
+import com.ayasheta.pulsesmartgym.core.model.motion.MotionEngineSnapshot
+import com.ayasheta.pulsesmartgym.core.model.motion.MotionProcessingConfig
 import com.ayasheta.pulsesmartgym.feature.workout.components.WorkoutPalette
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -79,9 +83,16 @@ fun HardwareDiagnosticsScreen(
     val scope = rememberCoroutineScope()
     var replaySeq by remember { mutableStateOf(1) }
     var copiedFeedback by remember { mutableStateOf(false) }
+    val isolatedMotionEngine = remember {
+        PulseMotionProcessingEngine().apply {
+            configure(MotionProcessingConfig())
+        }
+    }
+    val motionSnapshot by isolatedMotionEngine.snapshot.collectAsStateWithLifecycle()
 
     HardwareDiagnosticsContent(
         diagnostics = diagnostics,
+        motionSnapshot = motionSnapshot,
         copiedFeedback = copiedFeedback,
         onBackClick = onBackClick,
         onSendCommand = { cmd ->
@@ -124,7 +135,13 @@ fun HardwareDiagnosticsScreen(
         },
         onResetCounters = {
             realBleDeviceDataSource.resetDiagnosticsCounters()
+            isolatedMotionEngine.reset("Diagnostics reset")
             copiedFeedback = false
+        },
+        onReplayMotionDemo = {
+            isolatedMotionEngine.startWindow(connectionGeneration = 0L, streamEpoch = 1L)
+            val samples = generateSyntheticCurlSamples()
+            isolatedMotionEngine.processBatch(samples)
         },
         onCopyReport = {
             val reportText = formatDiagnosticsReport(diagnostics)
@@ -138,6 +155,7 @@ fun HardwareDiagnosticsScreen(
 @Composable
 fun HardwareDiagnosticsContent(
     diagnostics: HardwareDiagnosticsSnapshot,
+    motionSnapshot: MotionEngineSnapshot = MotionEngineSnapshot(),
     copiedFeedback: Boolean,
     onBackClick: () -> Unit,
     onSendCommand: (PulseImuCommand) -> Unit = {},
@@ -146,6 +164,7 @@ fun HardwareDiagnosticsContent(
     onExportCapture: () -> Unit = {},
     onReplaySampleImu: () -> Unit,
     onReplayMalformedPacket: () -> Unit,
+    onReplayMotionDemo: () -> Unit = {},
     onResetCounters: () -> Unit,
     onCopyReport: () -> Unit,
 ) {
@@ -486,6 +505,40 @@ fun HardwareDiagnosticsContent(
                 )
             }
 
+            DiagCard(title = "H3 Motion Engine Diagnostics (Dev / Isolated)") {
+                DiagRow("FSM Phase", motionSnapshot.fsmPhase.name, tag = "diag_h3_fsm_phase")
+                DiagRow(
+                    "Processed / Rejected",
+                    "${motionSnapshot.processedSamples} / ${motionSnapshot.rejectedSamples}",
+                    tag = "diag_h3_samples",
+                )
+                DiagRow("Discontinuity Resets", motionSnapshot.discontinuityResets.toString())
+                DiagRow(
+                    "Roll / Pitch (°)",
+                    motionSnapshot.latestSample?.let {
+                        "${"%.2f".format(it.rollDeg)} / ${"%.2f".format(it.pitchDeg)}"
+                    } ?: "—",
+                )
+                DiagRow(
+                    "Reps (Full / Partial / Inc)",
+                    "${motionSnapshot.completedReps} (${motionSnapshot.fullReps}/${motionSnapshot.partialReps}/${motionSnapshot.incompleteAttempts})",
+                    tag = "diag_h3_reps",
+                )
+                DiagRow("Online Peaks", motionSnapshot.onlinePeaks.toString())
+                DiagRow(
+                    "Last Rep",
+                    motionSnapshot.latestRep?.let {
+                        "ROM=${"%.1f".format(it.romDeg)}° | ${it.totalDurationMs}ms | ${it.classification}"
+                    } ?: "—",
+                )
+                SecondaryActionButton(
+                    label = "Replay Reference Rep Through H3 Engine",
+                    enabled = !isConnected && !diagnostics.isCapturing,
+                    onClick = onReplayMotionDemo,
+                    modifier = Modifier.fillMaxWidth().testTag("button_diag_replay_h3"),
+                )
+            }
+
             DiagCard(title = "Developer Replay Tools (Isolated from Genuine Data)") {
                 val replayEnabled = !isConnected && !diagnostics.isCapturing
                 PulsePrimaryButton(
@@ -636,6 +689,59 @@ private fun SecondaryActionButton(
             ),
         )
     }
+}
+
+private fun generateSyntheticCurlSamples(): List<ImuSample> {
+    val list = ArrayList<ImuSample>(300)
+    for (i in 0 until 300) {
+        val tSec = i * 0.01
+        val pitchRad = if (i in 50..250) {
+            val u = (i - 50) / 200.0
+            (Math.PI / 2.0) * kotlin.math.sin(Math.PI * u)
+        } else {
+            0.0
+        }
+        val pitchDotDps = if (i in 50..250) {
+            val u = (i - 50) / 200.0
+            (90.0 * Math.PI / 2.0) * kotlin.math.cos(Math.PI * u)
+        } else {
+            0.0
+        }
+        val g = 9.80665
+        val ax = -g * kotlin.math.sin(pitchRad)
+        val az = g * kotlin.math.cos(pitchRad)
+        list.add(
+            ImuSample(
+                deviceTimestampUs = (i * 10_000L),
+                unwrappedTimestampUs = (i * 10_000L),
+                sequenceNumber = i,
+                batchSampleIndex = 0,
+                connectionGeneration = 0L,
+                streamEpoch = 1L,
+                rawAx = 0,
+                rawAy = 0,
+                rawAz = 0,
+                rawGx = 0,
+                rawGy = 0,
+                rawGz = 0,
+                accelXMps2 = ax,
+                accelYMps2 = 0.0,
+                accelZMps2 = az,
+                gyroXDps = 0.0,
+                gyroYDps = pitchDotDps,
+                gyroZDps = 0.0,
+                quality = ImuSampleQuality(
+                    imuError = false,
+                    saturated = false,
+                    calibrating = false,
+                    gyroCalApplied = true,
+                    rawMode = false,
+                ),
+                origin = HardwareDataOrigin.RAW_REPLAY,
+            ),
+        )
+    }
+    return list
 }
 
 private fun encodeSamplePulseImuSinglePacket(sequenceNumber: Int): ByteArray {

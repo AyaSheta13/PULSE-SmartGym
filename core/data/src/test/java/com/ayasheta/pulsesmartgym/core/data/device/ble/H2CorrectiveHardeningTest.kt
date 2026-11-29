@@ -349,6 +349,116 @@ class H2CorrectiveHardeningTest {
         assertEquals(10.0, dataSource.diagnostics.value.p99SampleIntervalMs!!, 0.01)
     }
 
+    @Test
+    fun gattOperationQueue_invalidatedTokenRejectsSubsequentEnqueuesAtomically() {
+        val queue = GattOperationQueue(onAmbiguousSession = { _, _ -> })
+        assertFalse(queue.isTokenInvalidated(1L))
+        queue.invalidateToken(1L, "Test timeout")
+        assertTrue(queue.isTokenInvalidated(1L))
+
+        var initiated = false
+        var completedOk = true
+        val opId = queue.enqueue(
+            token = 1L,
+            kind = GattOpKind.WRITE_CHARACTERISTIC,
+            characteristicUuid = BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
+            description = "LateWrite",
+            initiate = {
+                initiated = true
+                true
+            },
+            onComplete = { _, ok, _ ->
+                completedOk = ok
+            },
+        )
+        assertTrue(opId > 0L)
+        assertFalse(initiated)
+        assertFalse(completedOk)
+    }
+
+    @Test
+    fun dataSource_rejectsStaleTransportTokenEventsAfterReconnect() = runTest(UnconfinedTestDispatcher()) {
+        val transport = H2FakeTransport()
+        var nowNs = 1_000_000_000L
+        val dataSource = RealBleDeviceDataSource(
+            transport = transport,
+            initialConfig = BleProtocolConfig.pulseImuV1Config(),
+            scope = backgroundScope,
+            timeProviderMs = { nowNs / 1_000_000L },
+            monotonicTimeNs = { nowNs },
+        )
+
+        val pod = DeviceDescriptor(
+            id = "AA:BB:CC:DD:EE:01",
+            name = "PULSE-IMU-01",
+            profileLabel = "BLE GATT",
+            signalLabel = "-50 dBm",
+            providerType = DeviceProviderType.REAL_BLE,
+            isSimulated = false,
+        )
+        dataSource.startScan()
+        transport.emit(BleTransportEvent.DeviceDiscovered(pod))
+        dataSource.connect(pod.id) // token becomes 1
+        transport.emit(BleTransportEvent.GattConnected(pod.id, pod.name, connectionToken = 1L))
+        dataSource.disconnect()
+        dataSource.connect(pod.id) // token becomes 2
+        transport.emit(BleTransportEvent.GattConnected(pod.id, pod.name, connectionToken = 2L))
+
+        // Late disconnect/error from token 1 must NOT tear down connection 2
+        transport.emit(BleTransportEvent.Disconnected(status = 19, unexpected = true, connectionToken = 1L))
+        delay(50)
+        assertEquals(DeviceConnectionState.CONNECTING, dataSource.connectionState.value.phase)
+    }
+
+    @Test
+    fun dataSource_periodicControlStatusStreamingTrue_doesNotClearStalledStreamState() = runTest(UnconfinedTestDispatcher()) {
+        val transport = H2FakeTransport()
+        var nowNs = 1_000_000_000L
+        val dataSource = RealBleDeviceDataSource(
+            transport = transport,
+            initialConfig = BleProtocolConfig.pulseImuV1Config(),
+            scope = backgroundScope,
+            timeProviderMs = { nowNs / 1_000_000L },
+            monotonicTimeNs = { nowNs },
+        )
+        connectFully(transport, dataSource)
+
+        // Emit one IMU sample to enter STREAMING
+        transport.emit(
+            BleTransportEvent.NotificationReceived(
+                BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
+                encodeSingle(seq = 1, t0Us = 1_000_000L),
+            ),
+        )
+        delay(50)
+        assertEquals(ImuStreamState.STREAMING, dataSource.diagnostics.value.streamState)
+
+        // Advance monotonic clock past stall threshold (> 1500 ms) so watchdog marks STALLED
+        nowNs += 2_000_000_000L
+        delay(600)
+        assertEquals(ImuStreamState.STALLED, dataSource.diagnostics.value.streamState)
+
+        // Periodic ControlStatus with streaming=true must NOT falsely restore STREAMING without real IMU data
+        val statusPayload = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put(0x13.toByte()) // flags: IMU_OK(0x01) | GYRO_CAL(0x02) | STREAMING(0x10)
+            put(0x6A.toByte()) // whoAmI
+            putShort(0) // i2cErrors
+            putShort(0) // dropped
+            putShort(0); putShort(0); putShort(0) // gyro bias
+            putShort(10000) // rate 100.00 Hz
+            putShort(247) // mtu
+            putInt(5000) // uptime
+        }.array()
+        transport.emit(
+            BleTransportEvent.NotificationReceived(
+                BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
+                statusPayload,
+            ),
+        )
+        delay(50)
+        assertEquals(ImuStreamState.STALLED, dataSource.diagnostics.value.streamState)
+    }
+
     private suspend fun connectFully(transport: H2FakeTransport, dataSource: RealBleDeviceDataSource) {
         dataSource.startScan()
         val pod = DeviceDescriptor(

@@ -53,12 +53,42 @@ class GattOperationQueue(
     private val queue = ArrayDeque<Entry>()
     private var active: Entry? = null
     private val timedOutOps = LinkedHashMap<Long, Entry>()
+    private val invalidatedTokens = LinkedHashSet<Long>()
 
     fun nextOperationId(): Long = idCounter.incrementAndGet()
 
     fun activeOperationId(): Long? = synchronized(lock) { active?.id }
 
     fun queuedCount(): Int = synchronized(lock) { queue.size }
+
+    fun isTokenInvalidated(token: Long): Boolean = synchronized(lock) { invalidatedTokens.contains(token) }
+
+    fun invalidateToken(token: Long, reason: String = "GATT session invalidated") {
+        val toFail = mutableListOf<Entry>()
+        synchronized(lock) {
+            markTokenInvalidatedLocked(token)
+            if (active?.token == token) {
+                active?.let { toFail.add(it) }
+                active = null
+            }
+            val iter = queue.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                if (entry.token == token) {
+                    iter.remove()
+                    toFail.add(entry)
+                }
+            }
+        }
+        toFail.forEach { it.onComplete(it.id, false, reason) }
+    }
+
+    private fun markTokenInvalidatedLocked(token: Long) {
+        if (invalidatedTokens.add(token) && invalidatedTokens.size > 64) {
+            val oldest = invalidatedTokens.firstOrNull()
+            if (oldest != null) invalidatedTokens.remove(oldest)
+        }
+    }
 
     fun enqueue(
         token: Long,
@@ -79,10 +109,20 @@ class GattOperationQueue(
             initiate = initiate,
             onComplete = onComplete,
         )
+        var rejectedInvalidated = false
         val startNow: Boolean
         synchronized(lock) {
-            queue.addLast(op)
-            startNow = active == null
+            if (invalidatedTokens.contains(token)) {
+                rejectedInvalidated = true
+                startNow = false
+            } else {
+                queue.addLast(op)
+                startNow = active == null
+            }
+        }
+        if (rejectedInvalidated) {
+            onComplete(op.id, false, "GATT session token $token is already invalidated")
+            return op.id
         }
         if (startNow) {
             dispatchNext()
@@ -184,6 +224,7 @@ class GattOperationQueue(
             if (cur == null || cur.id != operationId || cur.token != currentToken) {
                 return false
             }
+            markTokenInvalidatedLocked(currentToken)
             active = null
             timedOut = cur
             timedOutOps[cur.id] = cur
@@ -191,8 +232,13 @@ class GattOperationQueue(
                 val oldest = timedOutOps.keys.firstOrNull()
                 if (oldest != null) timedOutOps.remove(oldest)
             }
-            while (queue.isNotEmpty()) {
-                queuedToFail.add(queue.removeFirst())
+            val iter = queue.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                if (entry.token == currentToken) {
+                    iter.remove()
+                    queuedToFail.add(entry)
+                }
             }
         }
         val reason = "GATT operation timed out: ${timedOut.description}"
@@ -276,6 +322,7 @@ class GattOperationQueue(
 
         if (earlyResolution != null) {
             if (ambiguousReason != null) {
+                invalidateToken(token, ambiguousReason!!)
                 onAmbiguousSession(token, ambiguousReason!!)
             }
             return earlyResolution!!

@@ -419,7 +419,7 @@ class AndroidBleTransport(
 
     private fun emitNotificationOrCountOverflow(event: BleTransportEvent.NotificationReceived) {
         if (!_events.tryEmit(event)) {
-            emitLifecycleEvent(BleTransportEvent.TransportOverflow(1L))
+            emitLifecycleEvent(BleTransportEvent.TransportOverflow(1L, connectionToken = event.connectionToken))
         }
     }
 
@@ -443,30 +443,40 @@ class AndroidBleTransport(
         }
     }
 
+    private val gattCloseLock = Any()
+
     private fun handleAmbiguousGattSession(token: Long, reason: String) {
         if (token != activeGattToken) return
-        closeGattOnly()
+        closeGattOnly(expectedToken = token)
         emitLifecycleEvent(
             BleTransportEvent.Error(
                 DeviceOperationError.HANDSHAKE_FAILED,
                 reason,
+                connectionToken = token,
             ),
         )
     }
 
     @SuppressLint("MissingPermission")
-    private fun closeGattOnly() {
-        mtuTimeoutJob?.cancel()
-        mtuTimeoutJob = null
-        servicesDiscoveryStarted.set(false)
-        synchronized(timeoutJobsLock) {
-            activeTimeoutJobs.values.forEach { it.cancel() }
-            activeTimeoutJobs.clear()
+    private fun closeGattOnly(expectedToken: Long? = null) {
+        val prevGatt: BluetoothGatt?
+        val prevToken: Long
+        synchronized(gattCloseLock) {
+            if (expectedToken != null && expectedToken != activeGattToken) return
+            prevToken = activeGattToken
+            activeGattToken = gattTokenCounter.incrementAndGet()
+            prevGatt = bluetoothGatt
+            bluetoothGatt = null
+            mtuTimeoutJob?.cancel()
+            mtuTimeoutJob = null
+            servicesDiscoveryStarted.set(false)
+            synchronized(timeoutJobsLock) {
+                activeTimeoutJobs.values.forEach { it.cancel() }
+                activeTimeoutJobs.clear()
+            }
         }
-        activeGattToken = gattTokenCounter.incrementAndGet()
-        gattQueue.clearAll("GATT connection closed")
-        runCatching { bluetoothGatt?.close() }
-        bluetoothGatt = null
+        gattQueue.invalidateToken(prevToken, "GATT connection closed")
+        runCatching { prevGatt?.close() }
     }
 
     private fun scheduleOperationTimeout(operationId: Long, token: Long) {
@@ -585,25 +595,25 @@ class AndroidBleTransport(
             if (!isCurrentGatt(gatt)) return
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 val devName = runCatching { gatt.device.name }.getOrNull()
-                emitLifecycleEvent(BleTransportEvent.GattConnected(gatt.device.address, devName))
+                emitLifecycleEvent(BleTransportEvent.GattConnected(gatt.device.address, devName, connectionToken = token))
                 val mtuRequested = runCatching { gatt.requestMtu(activeConfig.requestedMtu) }.getOrDefault(false)
                 if (!mtuRequested) {
-                    emitLifecycleEvent(BleTransportEvent.MtuNegotiated(mtu = DEFAULT_ATT_MTU, maxPayloadBytes = DEFAULT_ATT_MTU - 3))
+                    emitLifecycleEvent(BleTransportEvent.MtuNegotiated(mtu = DEFAULT_ATT_MTU, maxPayloadBytes = DEFAULT_ATT_MTU - 3, connectionToken = token))
                     startServiceDiscoveryOnce(gatt, token)
                 } else {
                     mtuTimeoutJob?.cancel()
                     mtuTimeoutJob = scope.launch {
                         delay(activeConfig.gattOperationTimeoutMs)
                         if (isCurrentGatt(gatt) && !servicesDiscoveryStarted.get()) {
-                            emitLifecycleEvent(BleTransportEvent.MtuNegotiated(mtu = DEFAULT_ATT_MTU, maxPayloadBytes = DEFAULT_ATT_MTU - 3))
+                            emitLifecycleEvent(BleTransportEvent.MtuNegotiated(mtu = DEFAULT_ATT_MTU, maxPayloadBytes = DEFAULT_ATT_MTU - 3, connectionToken = token))
                             startServiceDiscoveryOnce(gatt, token)
                         }
                     }
                 }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 val unexpected = !userInitiatedDisconnect
-                closeGattOnly()
-                emitLifecycleEvent(BleTransportEvent.Disconnected(status = status, unexpected = unexpected))
+                closeGattOnly(expectedToken = token)
+                emitLifecycleEvent(BleTransportEvent.Disconnected(status = status, unexpected = unexpected, connectionToken = token))
             }
         }
 
@@ -614,7 +624,7 @@ class AndroidBleTransport(
             mtuTimeoutJob = null
             if (servicesDiscoveryStarted.get()) return
             val effectiveMtu = if (status == BluetoothGatt.GATT_SUCCESS && mtu >= DEFAULT_ATT_MTU) mtu else DEFAULT_ATT_MTU
-            emitLifecycleEvent(BleTransportEvent.MtuNegotiated(mtu = effectiveMtu, maxPayloadBytes = effectiveMtu - 3))
+            emitLifecycleEvent(BleTransportEvent.MtuNegotiated(mtu = effectiveMtu, maxPayloadBytes = effectiveMtu - 3, connectionToken = token))
             startServiceDiscoveryOnce(gatt, token)
         }
 
@@ -742,7 +752,7 @@ class AndroidBleTransport(
                 successStatus = BluetoothGatt.GATT_SUCCESS,
             )
             if (res.status == CallbackMatchStatus.MATCHED_SUCCESS) {
-                emitLifecycleEvent(BleTransportEvent.NotificationsSubscribed(charUuid))
+                emitLifecycleEvent(BleTransportEvent.NotificationsSubscribed(charUuid, connectionToken = token))
             }
         }
 
@@ -765,6 +775,7 @@ class AndroidBleTransport(
                     BleTransportEvent.CharacteristicRead(
                         characteristicUuid = charUuid,
                         payload = value.copyOf(),
+                        connectionToken = token,
                     ),
                 )
             }
@@ -792,6 +803,7 @@ class AndroidBleTransport(
                         BleTransportEvent.CharacteristicRead(
                             characteristicUuid = charUuid,
                             payload = bytes,
+                            connectionToken = token,
                         ),
                     )
                 }
@@ -818,6 +830,7 @@ class AndroidBleTransport(
                         payload = ByteArray(0),
                         success = res.status == CallbackMatchStatus.MATCHED_SUCCESS,
                         status = status,
+                        connectionToken = token,
                     ),
                 )
             }
@@ -833,6 +846,7 @@ class AndroidBleTransport(
                 BleTransportEvent.NotificationReceived(
                     characteristicUuid = characteristic.uuid.toString(),
                     payload = value.copyOf(),
+                    connectionToken = token,
                 ),
             )
         }
@@ -850,6 +864,7 @@ class AndroidBleTransport(
                     BleTransportEvent.NotificationReceived(
                         characteristicUuid = characteristic.uuid.toString(),
                         payload = bytes,
+                        connectionToken = token,
                     ),
                 )
             }
