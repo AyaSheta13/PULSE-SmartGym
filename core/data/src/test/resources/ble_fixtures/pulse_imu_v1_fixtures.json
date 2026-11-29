@@ -1,0 +1,135 @@
+[
+  {
+    "id": "single_stationary_calibrated",
+    "source": "firmware-derived (pulse_esp32_ble.ino ImuPacketHeader + ImuSingleSample)",
+    "hex": "09 01 01 00 40 42 0F 00 00 00 00 00 00 40 00 00 00 00 00 00",
+    "length_bytes": 20,
+    "expected": {
+      "version": 1,
+      "is_batch": false,
+      "gyro_cal_applied": true,
+      "sample_count": 1,
+      "seq": 1,
+      "t0_us": 1000000,
+      "az_mps2": 9.80665
+    }
+  },
+  {
+    "id": "batch_2_samples_negative_axes",
+    "source": "firmware-derived (pulse_esp32_ble.ino ImuPacketHeader + 2x ImuBatchSample)",
+    "hex": "89 02 2A 00 A0 25 26 00 00 00 00 E0 00 F0 6D 37 71 FD 89 01 E2 FA 10 27 00 C0 00 08 00 C0 1E 05 C4 F5 8F 02",
+    "length_bytes": 36,
+    "expected": {
+      "version": 1,
+      "is_batch": true,
+      "sample_count": 2,
+      "seq": 42,
+      "t0_us": 2500000,
+      "sample0_ax_mps2": -4.90332,
+      "sample0_gz_dps": -10.0,
+      "sample1_dt_us": 10000,
+      "sample1_az_mps2": -9.80665,
+      "sample1_gx_dps": 10.0
+    }
+  },
+  {
+    "id": "batch_5_samples_mtu247",
+    "source": "firmware-derived (pulse_esp32_ble.ino ImuPacketHeader + 5x ImuBatchSample)",
+    "hex": "89 05 64 00 40 4B 4C 00 00 00 64 00 38 FF 00 40 0A 00 EC FF 1E 00 10 27 C8 00 D4 FE AC 3F 19 00 D8 FF 3C 00 20 4E 2C 01 70 FE 48 3F 32 00 C4 FF 5A 00 30 75 90 01 0C FE E4 3E 4B 00 B0 FF 78 00 40 9C F4 01 A8 FD 80 3E 64 00 9C FF 96 00",
+    "length_bytes": 78,
+    "expected": {
+      "version": 1,
+      "is_batch": true,
+      "sample_count": 5,
+      "seq": 100,
+      "t0_us": 5000000,
+      "last_dt_us": 40000
+    }
+  },
+  {
+    "id": "status_ready_calibrated_streaming",
+    "source": "firmware-derived (pulse_esp32_ble.ino StatusPacket)",
+    "hex": "13 68 00 00 00 00 D3 FF 78 00 F1 FF 10 27 F7 00 3C 3C 00 00",
+    "length_bytes": 20,
+    "expected": {
+      "imu_ok": true,
+      "gyro_cal": true,
+      "streaming": true,
+      "who_am_i": "0x68",
+      "gyro_bias_dps": [
+        -0.45,
+        1.2,
+        -0.15
+      ],
+      "rate_hz": 100.0,
+      "mtu": 247,
+      "uptime_ms": 15420
+    }
+  },
+  {
+    "id": "status_calibrating_in_progress",
+    "source": "firmware-derived (pulse_esp32_ble.ino StatusPacket CALIBRATING)",
+    "hex": "15 68 00 00 00 00 00 00 00 00 00 00 10 27 F7 00 B0 04 00 00",
+    "length_bytes": 20,
+    "expected": {
+      "imu_ok": true,
+      "calibrating": true,
+      "gyro_cal": false,
+      "streaming": true
+    }
+  },
+  {
+    "id": "imu_error_and_saturation_flags",
+    "source": "firmware-derived (pulse_esp32_ble.ino DATA_FLAG_IMU_ERR|DATA_FLAG_SAT)",
+    "hex": "31 01 C8 00 40 54 89 00 FF 7F 01 80 00 00 FF 7F 00 00 01 80",
+    "length_bytes": 20,
+    "expected": {
+      "imu_error": true,
+      "saturated": true,
+      "ax_raw": 32767,
+      "ay_raw": -32767
+    }
+  },
+  {
+    "id": "sequence_rollover_65535_to_0",
+    "source": "firmware-derived (pulse_esp32_ble.ino uint16 seq wrap)",
+    "hex_seq_65535": "09 01 FF FF 80 96 98 00 00 00 00 00 00 40 00 00 00 00 00 00",
+    "hex_seq_0": "09 01 00 00 90 BD 98 00 00 00 00 00 00 40 00 00 00 00 00 00",
+    "expected": {
+      "seq_before": 65535,
+      "seq_after": 0,
+      "dt_us": 10000
+    }
+  },
+  {
+    "id": "timestamp_rollover_uint32",
+    "source": "firmware-derived (pulse_esp32_ble.ino uint32 t0_us wrap)",
+    "hex_before_wrap": "09 01 F4 01 00 F0 FF FF 00 00 00 00 00 40 00 00 00 00 00 00",
+    "hex_after_wrap": "09 01 F5 01 10 17 00 00 00 00 00 00 00 40 00 00 00 00 00 00",
+    "expected": {
+      "t0_before": 4294963200,
+      "t0_after": 5904,
+      "unwrapped_dt_us": 10000
+    }
+  },
+  {
+    "id": "malformed_truncated_10_bytes",
+    "source": "firmware-derived negative fixture",
+    "hex": "09 01 01 00 40 42 0F 00 00 00",
+    "length_bytes": 10,
+    "expected": {
+      "rejected": true,
+      "reason": "Payload shorter than 20B single-sample packet"
+    }
+  },
+  {
+    "id": "malformed_batch_count_mismatch",
+    "source": "firmware-derived negative fixture (IS_BATCH=1, count=3, len=20)",
+    "hex": "89 03 01 00 40 42 0F 00 00 00 00 00 00 40 00 00 00 00 00 00",
+    "length_bytes": 20,
+    "expected": {
+      "rejected": true,
+      "reason": "Expected 8 + 3*14 = 50 bytes, got 20"
+    }
+  }
+]
