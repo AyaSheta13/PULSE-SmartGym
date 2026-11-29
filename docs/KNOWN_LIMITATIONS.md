@@ -1,8 +1,9 @@
 # PULSE Smart Gym — Known Limitations
 
-1. **Physical ESP32 BLE Hardware Validation Pending (Gate C)**:
-   - BLE service/characteristic UUIDs, binary packet framing (`0x01`, `0x02`, `0x03`), and sensor calibration offsets are **Proposed v1** until signed off with ESP32 firmware (`BleProtocolConfig.isProtocolConfirmed = false`, `isSensorCalibrated = false` by default).
-   - Live over-the-air GATT discovery, notifications, and physical rep/ROM accuracy have not yet been tested against physical ESP32 hardware.
+1. **Physical ESP32 BLE Hardware Validation Pending (H0 / H2)**:
+   - `BleProtocolConfig.pulseImuV1Config()` (`9a500001/2/3`) is configured in `PulseDataContainer` against the audited `pulse_esp32_ble.ino` firmware source (SHA-256 `35876106eb3ff429156c740583faea57a6c0cbf019d59bcc01723ee46818ba24`).
+   - Physical over-the-air GATT discovery, notifications, command transitions, and H2 soak testing remain pending until tested on a real Android phone + `PULSE-IMU-01` pod.
+   - `pulse_esp32_ble.ino` does **not** support battery telemetry (`0x180F`) or distance/ToF sensor values, and H1 does **not** generate automatic rep/ROM/tempo measurements (awaiting H3–H5).
 2. **Release Signing Credentials Not Configured**:
    - `app-release-unsigned.apk` and `app-release.aab` require signing with an authorized production keystore outside the repository.
 3. **Local-Only Authentication**:

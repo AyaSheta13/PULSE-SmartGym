@@ -30,9 +30,24 @@
   - **No on-device rep counting, ROM, tempo, or ML** (explicitly delegated to mobile app per `pulse_esp32_ble.ino` lines 24–25).
 - **Double Gyro-Bias Prevention**:
   - Default `g_rawMode = false` (`RAW0`). When `flags & 0x08` (`DATA_FLAG_GYRO_CAL`) is `1`, ESP32 has **already** subtracted `gyroBiasRaw[0..2]` from `gx, gy, gz`. Android **must not** subtract gyro bias again when `0x08` is set.
-- **Specification Nuance (MTU Batching)**:
+- **Specification Nuance (MTU Batching & Exact Valid Packet Sizes)**:
   - `BLE_PROTOCOL.md` describes binary fallback (`MTU >= 85` → 5 samples, `MTU < 85` → 1 sample).
-  - Actual `pulse_esp32_ble.ino` `computeTargetBatchSize()` (lines 556–573) computes `fit = (maxPayload - 8) / 14` clamped to `1..5`, so intermediate MTUs (e.g., MTU `40` → `2` samples = `36` bytes) produce **2, 3, or 4 samples** (`36`, `50`, `64` bytes). Android must decode dynamically from `flags & 0x80`, `sample_count`, and payload length.
+  - Actual `pulse_esp32_ble.ino` `computeTargetBatchSize()` computes `fit = (maxPayload - 8) / 14` clamped to `1..5`, producing **exact** valid IMU packet lengths:
+    - MTU `23–38` → `1` sample (**20 bytes**, `IS_BATCH = 0`)
+    - MTU `39–52` → `2` samples (**36 bytes**, `IS_BATCH = 1`)
+    - MTU `53–66` → `3` samples (**50 bytes**, `IS_BATCH = 1`)
+    - MTU `67–80` → `4` samples (**64 bytes**, `IS_BATCH = 1`)
+    - MTU `81+` → `5` samples (**78 bytes**, `IS_BATCH = 1`)
+  - Arbitrary lengths between 20 and 78 bytes are invalid. The Android decoder supports all 5 valid packet lengths regardless of requested MTU.
+- **Control & Status Flags (`9a500003-...`, byte 0 `status_flags`)**:
+  - Bit 0 (`0x01`): `IMU_OK`
+  - Bit 1 (`0x02`): `GYRO_CAL` (Note: an existing `GYRO_CAL` bit can remain set when a new `CAL` attempt begins or is rejected with `CAL_MOTION_ERR`; Android must not mistake a previous `GYRO_CAL` flag for successful completion of the latest `CAL` command.)
+  - Bit 2 (`0x04`): `CALIBRATING`
+  - Bit 3 (`0x08`): `CAL_MOTION_ERR`
+  - Bit 4 (`0x10`): `STREAMING`
+  - Bit 5 (`0x20`): `RAW_MODE`
+  - Bit 6 (`0x40`): `NON_STD_WHOAMI`
+  - Bit 7 (`0x80`): `SAT_SEEN`
 - **Validation Status in Archive Reports**:
   - `FINAL_ENGINEERING_STATUS.md` and `HARDWARE_VALIDATION.md` confirm DSP/C++ parity and 60-min endurance were validated on **host simulation / GCC 14.2**, while **physical ESP32 bench timing & human trials remain pending**.
 

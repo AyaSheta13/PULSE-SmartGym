@@ -8,6 +8,7 @@ import com.ayasheta.pulsesmartgym.core.data.device.DefaultDeviceRepository
 import com.ayasheta.pulsesmartgym.core.data.device.FakeDeviceDataSource
 import com.ayasheta.pulsesmartgym.core.data.device.RealBleDeviceDataSource
 import com.ayasheta.pulsesmartgym.core.data.device.ble.AndroidBleTransport
+import com.ayasheta.pulsesmartgym.core.data.device.ble.BleProtocolConfig
 import com.ayasheta.pulsesmartgym.core.data.local.database.PulseDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -113,6 +114,7 @@ open class PulseDataContainer(
     open val realBleDeviceDataSource: RealBleDeviceDataSource by lazy {
         RealBleDeviceDataSource(
             transport = AndroidBleTransport(appContext),
+            initialConfig = BleProtocolConfig.pulseImuV1Config(),
         )
     }
 

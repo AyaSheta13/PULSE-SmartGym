@@ -16,6 +16,17 @@ sealed interface BleTransportEvent {
         val payload: ByteArray,
         val receivedAtEpochMs: Long = System.currentTimeMillis(),
     ) : BleTransportEvent
+    data class CharacteristicRead(
+        val characteristicUuid: String,
+        val payload: ByteArray,
+        val receivedAtEpochMs: Long = System.currentTimeMillis(),
+    ) : BleTransportEvent
+    data class CommandWriteCompleted(
+        val characteristicUuid: String,
+        val payload: ByteArray,
+        val success: Boolean,
+        val status: Int,
+    ) : BleTransportEvent
     data class Disconnected(val status: Int, val unexpected: Boolean) : BleTransportEvent
     data class Error(
         val error: DeviceOperationError,
@@ -32,5 +43,6 @@ interface BleTransport {
     suspend fun connect(deviceId: String, config: BleProtocolConfig): DeviceOperationResult
     suspend fun disconnect(): DeviceOperationResult
     suspend fun writeCommand(characteristicUuid: String, payload: ByteArray): Boolean
+    suspend fun readCharacteristic(characteristicUuid: String): Boolean = false
     fun close()
 }

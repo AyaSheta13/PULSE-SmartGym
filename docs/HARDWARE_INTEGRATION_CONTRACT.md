@@ -29,10 +29,22 @@
 - `2..3` (`uint16` LE): `seq` (`0..65535` wrap)
 - `4..7` (`uint32` LE): `t0_us` (low 32 bits of `esp_timer_get_time()`, wraps every ~71.58 min)
 
-### 2.2 Payloads
-- **Single-Sample (`IS_BATCH = 0`, 20 bytes)**: `8B header` + `ax, ay, az, gx, gy, gz` (`6 × int16 LE` = `12B`).
-- **Batched (`IS_BATCH = 1`, `20..78` bytes, e.g. `36B` for 2 samples, `78B` for 5 samples)**: `8B header` + `sample_count × (dt_us: uint16 LE + 6 × int16 LE)` (`14B/sample`).
-  - *Firmware nuance*: `computeTargetBatchSize()` computes `fit = (maxPayload - 8) / 14` clamped to `1..5`; Android must decode dynamically from `flags & 0x80`, `sample_count`, and payload length.
+### 2.2 Payloads (Authoritative `pulse_esp32_ble.ino`)
+Valid IMU packet lengths are **exactly**:
+- **Single-Sample (`IS_BATCH = 0`, 1 sample)**: **20 bytes** (`8B header` + `ax, ay, az, gx, gy, gz` `6 × int16 LE` = `12B`).
+- **Batched (`IS_BATCH = 1`, 2–5 samples)**: `8B header` + `sample_count × (dt_us: uint16 LE + 6 × int16 LE)` (`14B/sample`):
+  - **2 samples**: **36 bytes**
+  - **3 samples**: **50 bytes**
+  - **4 samples**: **64 bytes**
+  - **5 samples**: **78 bytes**
+- Arbitrary lengths between 20 and 78 bytes (or trailing bytes) are **invalid** and must be rejected.
+- *`computeTargetBatchSize()` MTU mapping*:
+  - MTU `23–38` → `1` sample (`20` bytes)
+  - MTU `39–52` → `2` samples (`36` bytes)
+  - MTU `53–66` → `3` samples (`50` bytes)
+  - MTU `67–80` → `4` samples (`64` bytes)
+  - MTU `81+` → `5` samples (`78` bytes)
+  - The Android decoder supports all 5 valid packet lengths regardless of requested MTU.
 
 ### 2.3 Physical Unit Conversions
 - **Accel (`m/s²`)**: `raw * 9.80665 / 16384.0` (`±2g`)
@@ -44,6 +56,18 @@
 
 ### 3.1 Status Packet (20 bytes, LE)
 `status_flags: uint8`, `who_am_i: uint8`, `i2c_error_count: uint16`, `dropped_packets: uint16`, `gyro_bias_x/y/z_cdps: 3 × int16` (`0.01 °/s`), `actual_rate_chz: uint16` (`0.01 Hz`), `negotiated_mtu: uint16`, `uptime_ms: uint32`.
+
+Status flag bits (`status_flags`):
+- Bit 0 (`0x01`): `IMU_OK`
+- Bit 1 (`0x02`): `GYRO_CAL`
+- Bit 2 (`0x04`): `CALIBRATING`
+- Bit 3 (`0x08`): `CAL_MOTION_ERR`
+- Bit 4 (`0x10`): `STREAMING`
+- Bit 5 (`0x20`): `RAW_MODE`
+- Bit 6 (`0x40`): `NON_STD_WHOAMI`
+- Bit 7 (`0x80`): `SAT_SEEN`
+
+> **Important Calibration Semantics:** An existing `GYRO_CAL` (`0x02`) bit can remain set from an earlier calibration when a new `CAL` command begins (`CALIBRATING`) or is rejected (`CAL_MOTION_ERR`). Android must **not** mistake a pre-existing `GYRO_CAL` flag for successful completion of the latest `CAL` command.
 
 ### 3.2 Commands (`WRITE`, 1-byte hex or ASCII)
 `0x01`/`CAL` (1.5s gyro cal), `0x02`/`RST` (reset counters & seq), `0x03`/`RAW1` (raw gyro), `0x04`/`RAW0` (bias-compensated gyro, default), `0x05`/`START` (resume stream), `0x06`/`STOP` (pause stream).

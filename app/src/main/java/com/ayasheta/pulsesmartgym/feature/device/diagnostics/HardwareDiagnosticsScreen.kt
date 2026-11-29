@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,11 +28,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -40,14 +45,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ayasheta.pulsesmartgym.core.data.device.RealBleDeviceDataSource
-import com.ayasheta.pulsesmartgym.core.data.device.ble.BlePacketDecoder
+import com.ayasheta.pulsesmartgym.core.data.device.ble.BleProtocolConfig
 import com.ayasheta.pulsesmartgym.core.designsystem.component.button.Button as PulsePrimaryButton
 import com.ayasheta.pulsesmartgym.core.designsystem.theme.PulseTheme
+import com.ayasheta.pulsesmartgym.core.model.device.DeviceConnectionState
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceRepository
 import com.ayasheta.pulsesmartgym.core.model.device.HardwareDataOrigin
 import com.ayasheta.pulsesmartgym.core.model.device.HardwareDiagnosticsSnapshot
-import com.ayasheta.pulsesmartgym.core.model.device.RepClassification
+import com.ayasheta.pulsesmartgym.core.model.device.ImuSample
+import com.ayasheta.pulsesmartgym.core.model.device.PulseImuCommand
 import com.ayasheta.pulsesmartgym.feature.workout.components.WorkoutPalette
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlinx.coroutines.launch
 
 @Composable
 fun HardwareDiagnosticsScreen(
@@ -57,30 +67,34 @@ fun HardwareDiagnosticsScreen(
 ) {
     val diagnostics by deviceRepository.diagnostics.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var replaySeq by remember { mutableStateOf(1L) }
+    val scope = rememberCoroutineScope()
+    var replaySeq by remember { mutableStateOf(1) }
     var copiedFeedback by remember { mutableStateOf(false) }
 
     HardwareDiagnosticsContent(
         diagnostics = diagnostics,
         copiedFeedback = copiedFeedback,
         onBackClick = onBackClick,
-        onReplaySampleRep = {
-            val payload = BlePacketDecoder.encodeRepTelemetryPacket(
-                sequenceNumber = replaySeq++,
-                classification = RepClassification.FULL,
-                totalDurationMs = 2150L,
-                concentricDurationMs = 920L,
-                eccentricDurationMs = 1230L,
-                angularRomDegrees = 96.4,
-                linearRomCm = 44.2,
-                peakAccelerationMetersPerSecondSquared = 3.45,
+        onSendCommand = { cmd ->
+            copiedFeedback = false
+            scope.launch {
+                deviceRepository.sendCommand(cmd)
+            }
+        },
+        onReplaySampleImu = {
+            val payload = encodeSamplePulseImuSinglePacket(sequenceNumber = replaySeq++)
+            realBleDeviceDataSource.replayRawPayloadForDiagnostics(
+                payload = payload,
+                characteristicUuid = BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
             )
-            realBleDeviceDataSource.replayRawPayloadForDiagnostics(payload)
             copiedFeedback = false
         },
         onReplayMalformedPacket = {
             val badPayload = byteArrayOf(0x01, 0x01, 0x00, 0x01, 0xFF.toByte())
-            realBleDeviceDataSource.replayRawPayloadForDiagnostics(badPayload)
+            realBleDeviceDataSource.replayRawPayloadForDiagnostics(
+                payload = badPayload,
+                characteristicUuid = BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
+            )
             copiedFeedback = false
         },
         onResetCounters = {
@@ -101,7 +115,8 @@ fun HardwareDiagnosticsContent(
     diagnostics: HardwareDiagnosticsSnapshot,
     copiedFeedback: Boolean,
     onBackClick: () -> Unit,
-    onReplaySampleRep: () -> Unit,
+    onSendCommand: (PulseImuCommand) -> Unit = {},
+    onReplaySampleImu: () -> Unit,
     onReplayMalformedPacket: () -> Unit,
     onResetCounters: () -> Unit,
     onCopyReport: () -> Unit,
@@ -112,6 +127,9 @@ fun HardwareDiagnosticsContent(
         HardwareDataOrigin.SIMULATED -> "SIMULATED" to Color(0xFFD97706)
         HardwareDataOrigin.NONE -> "NO TELEMETRY" to Color(0xFF6B7280)
     }
+    val isConnected = diagnostics.connectionState == DeviceConnectionState.CONNECTED
+    val status = diagnostics.latestDeviceStatus
+    val sample = diagnostics.latestImuSample
 
     Column(
         modifier = Modifier
@@ -192,24 +210,118 @@ fun HardwareDiagnosticsContent(
         ) {
             DiagCard(title = "Connection & GATT Pipeline") {
                 DiagRow("Provider", diagnostics.providerType.name)
-                DiagRow("Connection State", diagnostics.connectionState.name)
+                DiagRow("Connection State", diagnostics.connectionState.name, tag = "diag_connection_state")
+                DiagRow("Stream State", diagnostics.streamState.name, tag = "diag_stream_state")
                 DiagRow("Device Name", diagnostics.deviceName ?: "—")
                 DiagRow("Device Address", diagnostics.deviceAddress ?: "—")
-                DiagRow("Protocol Confirmed", if (diagnostics.protocolConfirmed) "Yes" else "No (Unconfigured)")
-                DiagRow("Service Discovery", diagnostics.serviceDiscoveryStatus)
-                DiagRow("Notifications", diagnostics.notificationSubscriptionStatus)
-                DiagRow("Calibration", diagnostics.calibrationStatus)
+                DiagRow("Protocol Confirmed", if (diagnostics.protocolConfirmed) "Yes (PULSE-IMU-01 v1)" else "No")
+                DiagRow("Discovered Service", diagnostics.discoveredServiceUuid ?: diagnostics.serviceDiscoveryStatus)
+                DiagRow(
+                    "Subscriptions",
+                    "Ctrl=${if (diagnostics.controlStatusSubscribed) "OK" else "No"} | IMU=${if (diagnostics.imuDataSubscribed) "OK" else "No"}",
+                )
+                DiagRow(
+                    "MTU (Req / Neg)",
+                    "${diagnostics.requestedMtu ?: "—"} / ${diagnostics.negotiatedMtu ?: "—"}",
+                    tag = "diag_mtu",
+                )
+                DiagRow(
+                    "Last Command",
+                    diagnostics.lastCommandStatus.command?.let {
+                        "${it.label}: ${diagnostics.lastCommandStatus.state.name}"
+                    } ?: "—",
+                    tag = "diag_last_command",
+                )
+                DiagRow("Last Error", diagnostics.lastError ?: "None", tag = "diag_last_error")
             }
 
-            DiagCard(title = "Telemetry Stream & Packet Counters") {
-                DiagRow("Incoming Packets", diagnostics.incomingPacketCount.toString(), tag = "diag_incoming_packets")
+            DiagCard(title = "Live IMU (100 Hz 6-Axis)") {
+                DiagRow(
+                    "AX / AY / AZ (raw)",
+                    sample?.let { "${it.rawAx}, ${it.rawAy}, ${it.rawAz}" } ?: "—",
+                    tag = "diag_imu_accel_raw",
+                )
+                DiagRow(
+                    "AX / AY / AZ (m/s²)",
+                    sample?.let {
+                        "${"%.2f".format(it.accelXMps2)}, ${"%.2f".format(it.accelYMps2)}, ${"%.2f".format(it.accelZMps2)}"
+                    } ?: "—",
+                    tag = "diag_imu_accel_mps2",
+                )
+                DiagRow(
+                    "GX / GY / GZ (raw)",
+                    sample?.let { "${it.rawGx}, ${it.rawGy}, ${it.rawGz}" } ?: "—",
+                    tag = "diag_imu_gyro_raw",
+                )
+                DiagRow(
+                    "GX / GY / GZ (°/s)",
+                    sample?.let {
+                        "${"%.2f".format(it.gyroXDps)}, ${"%.2f".format(it.gyroYDps)}, ${"%.2f".format(it.gyroZDps)}"
+                    } ?: "—",
+                    tag = "diag_imu_gyro_dps",
+                )
+                DiagRow(
+                    "Device / Observed Rate",
+                    "${status?.let { "%.2f Hz".format(it.actualRateHz) } ?: "—"} / ${"%.2f Hz".format(diagnostics.androidObservedSampleRateHz)}",
+                    tag = "diag_sample_rates",
+                )
+                DiagRow(
+                    "Seq / Timestamp (us)",
+                    "${diagnostics.latestSequenceNumber ?: "—"} / ${diagnostics.latestSensorTimestampUs ?: "—"}",
+                )
+                DiagRow(
+                    "Packet Size / Samples",
+                    "${diagnostics.latestPacketSizeBytes ?: "—"} B / ${diagnostics.latestSamplesPerPacket ?: "—"}",
+                )
+                if (diagnostics.recentImuSamples.size >= 2) {
+                    Spacer(Modifier.height(4.dp))
+                    ImuSixAxisPreview(samples = diagnostics.recentImuSamples)
+                }
+            }
+
+            DiagCard(title = "Device Health & Calibration") {
+                DiagRow("Calibration Phase", diagnostics.calibrationPhase.name, tag = "diag_calibration_phase")
+                DiagRow("Calibration Detail", diagnostics.calibrationStatus)
+                DiagRow(
+                    "WHO_AM_I / IMU_OK",
+                    status?.let { "0x%02X / ${it.imuOk}".format(it.whoAmI) } ?: "—",
+                )
+                DiagRow(
+                    "GYRO_CAL / CALIBRATING",
+                    status?.let { "${it.gyroCal} / ${it.calibrating}" } ?: "—",
+                )
+                DiagRow(
+                    "CAL_MOTION_ERR / SAT_SEEN",
+                    status?.let { "${it.calMotionErr} / ${it.satSeen}" } ?: "—",
+                )
+                DiagRow(
+                    "RAW_MODE / STREAMING",
+                    status?.let { "${it.rawMode} / ${it.streaming}" } ?: "—",
+                    tag = "diag_streaming_status",
+                )
+                DiagRow(
+                    "Gyro Bias (°/s)",
+                    status?.let {
+                        "${"%.2f".format(it.gyroBiasXDps)}, ${"%.2f".format(it.gyroBiasYDps)}, ${"%.2f".format(it.gyroBiasZDps)}"
+                    } ?: "—",
+                )
+                DiagRow(
+                    "Uptime / I2C Errors",
+                    status?.let { "${it.uptimeMs} ms / ${it.i2cErrorCount}" } ?: "—",
+                )
+            }
+
+            DiagCard(title = "Stream Integrity & Counters") {
+                DiagRow("Incoming Notifications", diagnostics.incomingPacketCount.toString(), tag = "diag_incoming_packets")
+                DiagRow("Decoded Samples", diagnostics.decodedSampleCount.toString(), tag = "diag_decoded_samples")
                 DiagRow("Invalid Packets", diagnostics.invalidPacketCount.toString(), tag = "diag_invalid_packets")
-                DiagRow("Dropped Packets", diagnostics.droppedPacketCount.toString())
-                DiagRow("Duplicate Packets", diagnostics.duplicatePacketCount.toString())
-                DiagRow("Data Rate", "${"%.2f".format(diagnostics.packetsPerSecond)} pkt/s")
-                DiagRow("Detected Reps", diagnostics.detectedRepCount.toString(), tag = "diag_detected_reps")
-                DiagRow("Units", diagnostics.measurementUnits)
-                DiagRow("Last Timestamp", diagnostics.lastReceivedTimestampMs?.toString() ?: "—")
+                DiagRow("Duplicate Packets", diagnostics.duplicatePacketCount.toString(), tag = "diag_duplicate_packets")
+                DiagRow("Out-of-Order Packets", diagnostics.outOfOrderPacketCount.toString())
+                DiagRow("Observed Packet Gaps", diagnostics.droppedPacketCount.toString(), tag = "diag_packet_gaps")
+                DiagRow("Firmware Notify Drops", diagnostics.firmwareDroppedPackets.toString())
+                DiagRow("Android Queue Overflow", diagnostics.androidQueueOverflowCount.toString())
+                DiagRow("Detected Reps (Legacy)", diagnostics.detectedRepCount.toString(), tag = "diag_detected_reps")
+                DiagRow("Last Timestamp (ms)", diagnostics.lastReceivedTimestampMs?.toString() ?: "—")
             }
 
             DiagCard(title = "Last Raw & Decoded Packet") {
@@ -238,23 +350,73 @@ fun HardwareDiagnosticsContent(
                     ),
                     modifier = Modifier.testTag("diag_last_decoded"),
                 )
-                if (!diagnostics.lastError.isNullOrBlank()) {
-                    BasicText(
-                        text = "Last Error: ${diagnostics.lastError}",
-                        style = PulseTheme.typography.label.copy(
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFDC2626),
-                        ),
-                        modifier = Modifier.testTag("diag_last_error"),
-                    )
-                }
             }
 
-            DiagCard(title = "Developer Pipeline Tools (Pre-Hardware)") {
+            DiagCard(title = "Physical Device Commands (Control & Status)") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SecondaryActionButton(
+                        label = "Calibrate (CAL)",
+                        enabled = isConnected,
+                        onClick = { onSendCommand(PulseImuCommand.CAL) },
+                        modifier = Modifier.weight(1f).testTag("button_cmd_cal"),
+                    )
+                    SecondaryActionButton(
+                        label = "Reset (RST)",
+                        enabled = isConnected,
+                        onClick = { onSendCommand(PulseImuCommand.RST) },
+                        modifier = Modifier.weight(1f).testTag("button_cmd_rst"),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SecondaryActionButton(
+                        label = "RAW0 (Comp)",
+                        enabled = isConnected,
+                        onClick = { onSendCommand(PulseImuCommand.RAW0) },
+                        modifier = Modifier.weight(1f).testTag("button_cmd_raw0"),
+                    )
+                    SecondaryActionButton(
+                        label = "RAW1 (Raw)",
+                        enabled = isConnected,
+                        onClick = { onSendCommand(PulseImuCommand.RAW1) },
+                        modifier = Modifier.weight(1f).testTag("button_cmd_raw1"),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SecondaryActionButton(
+                        label = "Start Stream",
+                        enabled = isConnected,
+                        onClick = { onSendCommand(PulseImuCommand.START) },
+                        modifier = Modifier.weight(1f).testTag("button_cmd_start"),
+                    )
+                    SecondaryActionButton(
+                        label = "Stop Stream",
+                        enabled = isConnected,
+                        onClick = { onSendCommand(PulseImuCommand.STOP) },
+                        modifier = Modifier.weight(1f).testTag("button_cmd_stop"),
+                    )
+                }
+                SecondaryActionButton(
+                    label = if (copiedFeedback) "Copied Diagnostics Report!" else "Copy Diagnostics Report",
+                    onClick = onCopyReport,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("button_diag_copy"),
+                )
+            }
+
+            DiagCard(title = "Developer Replay Tools (Isolated from Genuine Data)") {
                 PulsePrimaryButton(
-                    caption = "Replay Valid Rep Telemetry Packet",
-                    onClick = onReplaySampleRep,
+                    caption = "Replay PULSE-IMU-01 Sample Packet",
+                    onClick = onReplaySampleImu,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("button_diag_replay_valid"),
@@ -279,15 +441,43 @@ fun HardwareDiagnosticsContent(
                             .testTag("button_diag_reset"),
                     )
                 }
-                SecondaryActionButton(
-                    label = if (copiedFeedback) "Copied Diagnostics Report!" else "Copy Diagnostics Report",
-                    onClick = onCopyReport,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("button_diag_copy"),
-                )
             }
         }
+    }
+}
+
+@Composable
+private fun ImuSixAxisPreview(samples: List<ImuSample>) {
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(72.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFFF8F7F5))
+            .padding(6.dp),
+    ) {
+        val count = samples.size
+        if (count < 2) return@Canvas
+        val midY = size.height / 2f
+        drawLine(
+            color = Color(0xFFE2DDD7),
+            start = Offset(0f, midY),
+            end = Offset(size.width, midY),
+            strokeWidth = 1.dp.toPx(),
+        )
+        fun drawAxis(color: Color, selector: (ImuSample) -> Double, scale: Float) {
+            val path = Path()
+            samples.forEachIndexed { idx, s ->
+                val x = (idx.toFloat() / (count - 1).coerceAtLeast(1)) * size.width
+                val norm = (selector(s).toFloat() / scale).coerceIn(-1f, 1f)
+                val y = midY - norm * (size.height * 0.44f)
+                if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(path = path, color = color, style = Stroke(width = 1.5.dp.toPx()))
+        }
+        drawAxis(Color(0xFFEF4444), { it.accelXMps2 }, 20f)
+        drawAxis(Color(0xFF22C55E), { it.accelYMps2 }, 20f)
+        drawAxis(Color(0xFF3B82F6), { it.accelZMps2 }, 20f)
     }
 }
 
@@ -352,12 +542,13 @@ private fun SecondaryActionButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFFF3F2F0))
-            .clickable(onClick = onClick)
+            .background(if (enabled) Color(0xFFF3F2F0) else Color(0xFFF7F6F4))
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 10.dp, horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -366,10 +557,25 @@ private fun SecondaryActionButton(
             style = PulseTheme.typography.label.copy(
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = WorkoutPalette.TextPrimary,
+                color = if (enabled) WorkoutPalette.TextPrimary else WorkoutPalette.TextMuted,
             ),
         )
     }
+}
+
+private fun encodeSamplePulseImuSinglePacket(sequenceNumber: Int): ByteArray {
+    val buf = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+    buf.put(0x09.toByte()) // version=1, gyroCalApplied=1, single
+    buf.put(0x01.toByte()) // sample_count=1
+    buf.putShort(sequenceNumber.toShort())
+    buf.putInt((sequenceNumber * 10_000))
+    buf.putShort(120)
+    buf.putShort(-80)
+    buf.putShort(16384)
+    buf.putShort(15)
+    buf.putShort(-10)
+    buf.putShort(5)
+    return buf.array()
 }
 
 fun formatDiagnosticsReport(d: HardwareDiagnosticsSnapshot): String = buildString {
@@ -377,22 +583,31 @@ fun formatDiagnosticsReport(d: HardwareDiagnosticsSnapshot): String = buildStrin
     appendLine("dataOrigin=${d.dataOrigin}")
     appendLine("providerType=${d.providerType}")
     appendLine("connectionState=${d.connectionState}")
+    appendLine("streamState=${d.streamState}")
     appendLine("deviceName=${d.deviceName}")
     appendLine("deviceAddress=${d.deviceAddress}")
     appendLine("protocolConfirmed=${d.protocolConfirmed}")
-    appendLine("serviceDiscoveryStatus=${d.serviceDiscoveryStatus}")
-    appendLine("notificationSubscriptionStatus=${d.notificationSubscriptionStatus}")
+    appendLine("discoveredServiceUuid=${d.discoveredServiceUuid}")
+    appendLine("controlStatusSubscribed=${d.controlStatusSubscribed}")
+    appendLine("imuDataSubscribed=${d.imuDataSubscribed}")
+    appendLine("requestedMtu=${d.requestedMtu}")
+    appendLine("negotiatedMtu=${d.negotiatedMtu}")
+    appendLine("calibrationPhase=${d.calibrationPhase}")
+    appendLine("calibrationStatus=${d.calibrationStatus}")
+    appendLine("lastCommand=${d.lastCommandStatus.command?.label}:${d.lastCommandStatus.state}")
     appendLine("incomingPacketCount=${d.incomingPacketCount}")
+    appendLine("decodedSampleCount=${d.decodedSampleCount}")
     appendLine("invalidPacketCount=${d.invalidPacketCount}")
     appendLine("droppedPacketCount=${d.droppedPacketCount}")
     appendLine("duplicatePacketCount=${d.duplicatePacketCount}")
-    appendLine("packetsPerSecond=${"%.2f".format(d.packetsPerSecond)}")
-    appendLine("detectedRepCount=${d.detectedRepCount}")
-    appendLine("measurementUnits=${d.measurementUnits}")
-    appendLine("lastReceivedTimestampMs=${d.lastReceivedTimestampMs}")
+    appendLine("outOfOrderPacketCount=${d.outOfOrderPacketCount}")
+    appendLine("firmwareDroppedPackets=${d.firmwareDroppedPackets}")
+    appendLine("androidQueueOverflowCount=${d.androidQueueOverflowCount}")
+    appendLine("androidObservedSampleRateHz=${"%.2f".format(d.androidObservedSampleRateHz)}")
+    appendLine("latestSequenceNumber=${d.latestSequenceNumber}")
+    appendLine("latestSensorTimestampUs=${d.latestSensorTimestampUs}")
     appendLine("lastPacketHex=${d.lastPacketHex}")
     appendLine("lastRawSensorSummary=${d.lastRawSensorSummary}")
     appendLine("lastDecodedValuesSummary=${d.lastDecodedValuesSummary}")
-    appendLine("calibrationStatus=${d.calibrationStatus}")
     appendLine("lastError=${d.lastError}")
 }

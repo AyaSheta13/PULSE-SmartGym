@@ -22,9 +22,14 @@ This step-by-step guide lets the hardware team verify the flashed `PULSE-IMU-01`
 7. **Capture Stationary IMU Readings (Check 9)**: Leave the pod flat and still for 5 seconds. Verify `9a500002-...` notifications arrive and `az` (~`0x4000` = `16384`) reflects ~`+1g`. Save raw hex.
 8. **Capture Movement Readings (Check 10)**: Rotate and lift the pod. Verify `ax/ay/az/gx/gy/gz` bytes change in real time. Save raw hex.
 9. **Compare Default MTU 23 vs Negotiated MTU (Check 11)**:
-   - Default MTU 23: `9a500002-...` notifications are **20 bytes** (`flags` bit 7 = `0`, `sample_count = 1`).
+   - Valid IMU packet lengths are **exactly** `20` (1 sample), `36` (2 samples), `50` (3 samples), `64` (4 samples), or `78` bytes (5 samples) per `computeTargetBatchSize()`:
+     - MTU `23–38` → `1` sample (**20 bytes**, `flags` bit 7 = `0`)
+     - MTU `39–52` → `2` samples (**36 bytes**, `flags` bit 7 = `1`)
+     - MTU `53–66` → `3` samples (**50 bytes**, `flags` bit 7 = `1`)
+     - MTU `67–80` → `4` samples (**64 bytes**, `flags` bit 7 = `1`)
+     - MTU `81+` → `5` samples (**78 bytes**, `flags` bit 7 = `1`)
    - Open top-right menu `⋮` → **Request MTU** → enter **`247`** → **OK**. Verify notifications expand to **78 bytes** (`flags` bit 7 = `1`, `sample_count = 5`, ~20 notifications/sec).
-10. **Stationary Calibration `CAL` (Check 12)**: Keep pod completely still. Tap **Write (↑)** on `9a500003-...`, choose **BYTE** `01` (or **TEXT** `CAL`) → **SEND**. Verify `status_flags` bit 2 (`CALIBRATING`) turns `1` for ~1.5s, then bit 1 (`GYRO_CAL`) turns `1`.
+10. **Stationary Calibration `CAL` (Check 12)**: Keep pod completely still. Tap **Write (↑)** on `9a500003-...`, choose **BYTE** `01` (or **TEXT** `CAL`) → **SEND**. Verify `status_flags` bit 2 (`CALIBRATING`, `0x04`) turns `1` for ~1.5s, then bit 1 (`GYRO_CAL`, `0x02`) turns `1` and bit 3 (`CAL_MOTION_ERR`, `0x08`) stays `0`. *(Note: if a prior calibration succeeded, `GYRO_CAL` may stay `1` even if a new `CAL` attempt is rejected by `CAL_MOTION_ERR`.)*
 11. **Compensated Mode `RAW0` (Check 13)**: Write `04` (or text `RAW0`) to `9a500003-...`. Verify `9a500002-...` header byte 0 has bit 3 (`0x08`, `GYRO_CAL_APPLIED`) set and stationary gyro counts are near `0`.
 12. **Streaming `START` / `STOP` / Restart (Checks 14–16)**:
     - Write `06` (or `STOP`) to `9a500003-...`: `9a500002-...` notifications pause while BLE stays connected and `9a500003-...` status bit 4 (`STREAMING`) clears.
