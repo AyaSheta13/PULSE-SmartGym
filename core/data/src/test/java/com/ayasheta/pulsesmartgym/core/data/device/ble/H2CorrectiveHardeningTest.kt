@@ -67,9 +67,151 @@ class H2CorrectiveHardeningTest {
     }
 
     @Test
-    fun gattOperationQueue_ignoresLateCallbacksAfterTimeoutAndMismatchedCharacteristics() {
+    fun gattOperationQueue_synchronousIdleDispatchReceivesRealNonZeroOpId() {
+        val ambiguousEvents = mutableListOf<Pair<Long, String>>()
+        val queue = GattOperationQueue(onAmbiguousSession = { t, r -> ambiguousEvents.add(t to r) })
+        var seenOpIdInInitiate = 0L
+        var completedOpId = 0L
+
+        val returnedOpId = queue.enqueue(
+            token = 1L,
+            kind = GattOpKind.WRITE_CHARACTERISTIC,
+            characteristicUuid = BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
+            description = "IdleWrite",
+            initiate = { id ->
+                seenOpIdInInitiate = id
+                true
+            },
+            onComplete = { id, ok, _ ->
+                completedOpId = id
+                assertFalse(ok)
+            },
+        )
+
+        assertTrue(returnedOpId > 0L)
+        assertEquals(returnedOpId, seenOpIdInInitiate)
+        assertTrue(queue.onTimeout(seenOpIdInInitiate, currentToken = 1L))
+        assertEquals(returnedOpId, completedOpId)
+        assertEquals(1, ambiguousEvents.size)
+    }
+
+    @Test
+    fun gattOperationQueue_sameCharacteristicLateCallbackInvalidatesSessionAndNeverCompletesWrongWrite() {
+        val ambiguousEvents = mutableListOf<Pair<Long, String>>()
+        val queue = GattOperationQueue(onAmbiguousSession = { t, r -> ambiguousEvents.add(t to r) })
+        val results = mutableListOf<Triple<Long, Boolean, String?>>()
+        var opBInitiated = false
+
+        val opA = queue.enqueue(
+            token = 1L,
+            kind = GattOpKind.WRITE_CHARACTERISTIC,
+            characteristicUuid = BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
+            description = "WriteA",
+            initiate = { true },
+            onComplete = { id, ok, err -> results.add(Triple(id, ok, err)) },
+        )
+        val opB = queue.enqueue(
+            token = 1L,
+            kind = GattOpKind.WRITE_CHARACTERISTIC,
+            characteristicUuid = BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
+            description = "WriteB",
+            initiate = {
+                opBInitiated = true
+                true
+            },
+            onComplete = { id, ok, err -> results.add(Triple(id, ok, err)) },
+        )
+
+        // Timeout opA: opB on the same characteristic MUST NOT be dispatched on the ambiguous session
+        assertTrue(queue.onTimeout(opA, currentToken = 1L))
+        assertFalse(opBInitiated)
+        assertEquals(null, queue.activeOperationId())
+        assertEquals(2, results.size)
+        assertFalse(results[0].second)
+        assertFalse(results[1].second)
+        assertEquals(1, ambiguousEvents.size)
+
+        // Late callback from opA is rejected as ambiguous and never completes a newer connection (token=2)
+        val lateRes = queue.onCharacteristicWrite(
+            token = 1L,
+            characteristicUuid = BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
+            gattStatus = 0,
+        )
+        assertEquals(CallbackMatchStatus.AMBIGUOUS_LATE_OR_MISMATCHED, lateRes.status)
+
+        // Fresh connection token=2 succeeds cleanly on the same characteristic
+        val opC = queue.enqueue(
+            token = 2L,
+            kind = GattOpKind.WRITE_CHARACTERISTIC,
+            characteristicUuid = BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
+            description = "WriteC_NewSession",
+            initiate = { true },
+            onComplete = { id, ok, err -> results.add(Triple(id, ok, err)) },
+        )
+        // Stale token=1 callback while token=2 is active must be ignored
+        val staleRes = queue.onCharacteristicWrite(
+            token = 1L,
+            characteristicUuid = BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
+            gattStatus = 0,
+        )
+        assertEquals(CallbackMatchStatus.IGNORED_STALE_TOKEN, staleRes.status)
+        assertEquals(opC, queue.activeOperationId())
+
+        val matchC = queue.onCharacteristicWrite(
+            token = 2L,
+            characteristicUuid = BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
+            gattStatus = 0,
+        )
+        assertEquals(CallbackMatchStatus.MATCHED_SUCCESS, matchC.status)
+        assertTrue(results.last().second)
+    }
+
+    @Test
+    fun gattOperationQueue_cancelQueuedOperationBeforeDispatchPreventsExecution() {
         val queue = GattOperationQueue()
-        val results = mutableListOf<Pair<Boolean, String?>>()
+        val initiated = mutableListOf<String>()
+        val completed = mutableListOf<Pair<String, Boolean>>()
+
+        queue.enqueue(
+            token = 1L,
+            kind = GattOpKind.WRITE_CHARACTERISTIC,
+            characteristicUuid = BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
+            description = "Op1",
+            initiate = { initiated.add("Op1"); true },
+            onComplete = { _, ok, _ -> completed.add("Op1" to ok) },
+        )
+        val op2 = queue.enqueue(
+            token = 1L,
+            kind = GattOpKind.WRITE_CHARACTERISTIC,
+            characteristicUuid = BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
+            description = "Op2_Canceled",
+            initiate = { initiated.add("Op2"); true },
+            onComplete = { _, ok, _ -> completed.add("Op2" to ok) },
+        )
+        queue.enqueue(
+            token = 1L,
+            kind = GattOpKind.READ_CHARACTERISTIC,
+            characteristicUuid = BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
+            description = "Op3",
+            initiate = { initiated.add("Op3"); true },
+            onComplete = { _, ok, _ -> completed.add("Op3" to ok) },
+        )
+
+        assertEquals(GattCancelResult.REMOVED_BEFORE_DISPATCH, queue.cancel(op2, "Caller timeout"))
+        assertEquals(listOf("Op1"), initiated)
+
+        // Complete Op1 -> Op3 runs next, Op2 is NEVER initiated
+        queue.onCharacteristicWrite(1L, BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID, 0)
+        assertEquals(listOf("Op1", "Op3"), initiated)
+        queue.onCharacteristicRead(1L, BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID, 0)
+        assertEquals(listOf("Op2" to false, "Op1" to true, "Op3" to true), completed)
+    }
+
+    @Test
+    fun gattOperationQueue_cancelInFlightOperationInvalidatesRemainingQueue() {
+        val queue = GattOperationQueue()
+        var op2Initiated = false
+        val completed = mutableListOf<Pair<String, Boolean>>()
 
         val op1 = queue.enqueue(
             token = 1L,
@@ -77,48 +219,21 @@ class H2CorrectiveHardeningTest {
             characteristicUuid = BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
             description = "Op1",
             initiate = { true },
-            onComplete = { ok, err -> results.add(ok to err) },
+            onComplete = { _, ok, _ -> completed.add("Op1" to ok) },
         )
-        val op2 = queue.enqueue(
+        queue.enqueue(
             token = 1L,
-            kind = GattOpKind.READ_CHARACTERISTIC,
+            kind = GattOpKind.WRITE_CHARACTERISTIC,
             characteristicUuid = BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
             description = "Op2",
-            initiate = { true },
-            onComplete = { ok, err -> results.add(ok to err) },
+            initiate = { op2Initiated = true; true },
+            onComplete = { _, ok, _ -> completed.add("Op2" to ok) },
         )
 
-        // Timeout op1 -> op2 becomes active
-        assertTrue(queue.onTimeout(op1, currentToken = 1L))
-        assertEquals(op2, queue.activeOperationId())
-        assertFalse(results[0].first)
-
-        // Late write callback from op1 must NOT complete op2 (which is a READ)!
-        val lateRes = queue.onCharacteristicWrite(
-            token = 1L,
-            characteristicUuid = BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
-            gattStatus = 0,
-        )
-        assertEquals(CallbackMatchStatus.AMBIGUOUS_LATE_OR_MISMATCHED, lateRes.status)
-        assertEquals(op2, queue.activeOperationId())
-
-        // Stale token callback must be ignored
-        val staleRes = queue.onCharacteristicRead(
-            token = 0L,
-            characteristicUuid = BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
-            gattStatus = 0,
-        )
-        assertEquals(CallbackMatchStatus.IGNORED_STALE_TOKEN, staleRes.status)
-
-        // Matching read callback completes op2
-        val matchRes = queue.onCharacteristicRead(
-            token = 1L,
-            characteristicUuid = BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
-            gattStatus = 0,
-        )
-        assertEquals(CallbackMatchStatus.MATCHED_SUCCESS, matchRes.status)
+        assertEquals(GattCancelResult.IN_FLIGHT_AMBIGUOUS, queue.cancel(op1, "In-flight cancel"))
+        assertFalse(op2Initiated)
         assertEquals(null, queue.activeOperationId())
-        assertTrue(results[1].first)
+        assertEquals(listOf("Op1" to false, "Op2" to false), completed)
     }
 
     @Test

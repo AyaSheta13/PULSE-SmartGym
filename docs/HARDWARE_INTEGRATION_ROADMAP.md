@@ -1,13 +1,31 @@
-# PULSE — Hardware-to-Mobile Integration Roadmap
+# PULSE — Hardware-to-Mobile Integration Roadmap (Revised)
 
-**Baseline:** P0–P12 Android implementation, merged into `main`  
-**Next milestone:** H0–H8 — Physical integration, measurement validation and final delivery  
+**Revision:** 29 November 2026 — software-first handoff strategy  
 **Repository:** https://github.com/AyaSheta13/PULSE-SmartGym  
-**Reviewed Android baseline:** [`a4c631f`](https://github.com/AyaSheta13/PULSE-SmartGym/commit/a4c631fae1eb0c0c6635589e3bd7dd240b73445a)  
-**Hardware source:** `Pulse Algo.rar`, supplied by the hardware team  
-**Roadmap date:** 2026-11-29
+**Stable main / P0–P12:** [`a4c631fa`](https://github.com/AyaSheta13/PULSE-SmartGym/commit/a4c631fae1eb0c0c6635589e3bd7dd240b73445a)  
+**Integration branch:** `feat/hardware-integration`  
+**Latest observed H2 commit:** [`16cdb632`](https://github.com/AyaSheta13/PULSE-SmartGym/commit/16cdb63274eb187b162cbe7c1dc385372ed6dfef)  
+**Hardware source:** `Pulse Algo.rar` (supply to the new agent)  
+**Companion handoff:** `PULSE_ANTIGRAVITY_HANDOFF.md`
 
-> **الهدف:** ربط الجهاز الذي انتهى الفريق من تنفيذه بتطبيق Android الموجود، واستقبال قراءات السينسور الحقيقية، وتشغيل خوارزميات العد والقياسات داخل التطبيق، ثم اختبار دورة التمرين كاملة على الموبايل. لا نعيد تصميم الجهاز أو التطبيق من البداية. نبدأ بإثبات الاتصال والقراءات الخام، ثم ننتقل للقياسات والاختبار الفعلي. كل مرحلة لها اختبار قبول مستقل.
+> **Owner decision:** The physical ESP32 is with the hardware team, not the Android developer. Complete all Android software, algorithm integration, UI, tests, and a distributable APK first. Defer real-device H0/H2 and H6 validation until hardware-team handoff. No physical gate may be falsely passed; a missing device is not a blocker for software phases. Review and correct actual software defects before advancing. This document supersedes the original roadmap's physical-first dependencies and the repository's older conflicting gate text.
+
+## Execution order and status
+
+| Order | Phase | Status at this checkpoint |
+|---:|---|---|
+| 1 | H0-S — Firmware/source audit and baseline | Complete; H0 physical deferred |
+| 2 | H1 — Real BLE protocol | Implemented; corrective work in H2 |
+| 3 | H2-S — BLE hardening, capture and analyzer | Pushed; targeted software review/corrections remain |
+| 4 | H3 — Streaming motion processing and algorithm parity | Next after H2-S correction/review |
+| 5 | H4 — Exercise profiles and calibration | Pending |
+| 6 | H5 — Measurement UI and persistence | Pending |
+| 7 | H7 — Software QA and distributable APK | Pending |
+| 8 | H8-A — Reviewed main merge and hardware-team handoff | Pending; owner merge approval required |
+| 9 | Deferred H0-P/H2-P, then H6 — Real device and motion accuracy | Deferred until handoff |
+| 10 | H8-B — Physical feedback, fixes and final validated release | Pending real evidence |
+
+Keep the original phase identifiers for continuity; H7 and H8-A intentionally precede H6. A software candidate may be delivered and merged with explicit validation limits, not represented as a physically validated product. For each phase report software implementation, automated verification, physical communication, physical measurement accuracy, and final product readiness separately. Phase completion requires source evidence and executed tests; compilation is not a passing instrumentation test.
 
 ---
 
@@ -17,12 +35,14 @@
 
 | Component | Current evidence | Remaining work |
 |---|---|---|
-| Android P0–P12 | Latest reviewed main includes P11/P12, README and application implementation. P12 report records 206 passing tests and release builds. | Re-run baseline and regression tests during integration. |
-| Android BLE transport | GATT connection, MTU request, subscription, diagnostics, validation and existing rep-event pipeline. | Adapt to actual PULSE IMU profile and verify real phone communication. |
-| Hardware | Team reports device implementation finished. BLE sketch and protocol provided. | Confirm exact flashed firmware, physical device and actual advertisement. |
-| Motion algorithms | Python reference, C++ core, profiles, fixtures, parity harness and tests provided. | Integrate streaming implementation into Android, validate on real data. |
-| Workout UI and Room | Existing counter, chart, manual fallback, results, history and analytics. | Connect actual measurements and verify end-to-end persistence. |
-| Physical accuracy | Archive reports simulation/host C++ parity; bench and human validation pending in those reports. | Collect current physical evidence rather than assume accuracy. |
+| Android P0–P12 | Merged into main; P12 report claims 206 passing tests, lint and builds. README and screenshot gallery committed. | Preserve approved app, re-run regression tests. |
+| H0 | Firmware audit, compatibility matrix, fixtures and physical test guide committed. | Confirm physical flashed firmware and nRF evidence at handoff. |
+| H1 | Actual PULSE IMU profile, raw packet/status decoder, typed stream and commands implemented. | Preserve profile; resolve remaining H2 software findings. |
+| H2 | Corrective patch, capture writer, analyzer and diagnostics pushed at `16cdb632`. Reports claim emulator/fixture verification; no actual physical evidence. | Review/correct remaining transport defects before H3. Rebuild and run tests. |
+| Hardware | Hardware team reports device completed; archive provides firmware and reference algorithms. | Confirm flashed revision and real BLE behavior after handoff. |
+| Motion algorithms | Python reference, C++ core, profiles, fixtures, parity harness and tests in archive. | H3 streaming port and independent parity; H4 profiles; H5 binding. |
+| Workout UI / Room | Existing manual/simulator workflow, rep counter, chart, results, history and analytics. | Connect actual motion engine without duplicate pipelines; validate persistence. |
+| Physical accuracy | Archive reports simulation/host validation; no current genuine BLE/human trial evidence. | Deferred H0-P/H2-P/H6; never infer physical accuracy from fixtures. |
 
 ### Authoritative inputs
 
@@ -42,11 +62,11 @@ Android files to inspect first:
 - `app/.../feature/device/diagnostics/HardwareDiagnosticsScreen.kt`, existing device discovery/connection and calibration UI.
 - `docs/HARDWARE_INTEGRATION_CONTRACT.md`, `docs/PHYSICAL_HARDWARE_TESTING_GUIDE.md`, `docs/P12_IMPLEMENTATION_REPORT.md`.
 
-**Important:** The Android contract currently describes a proposed rep-summary protocol (`6e400...`, CRC-8, optional 50 Hz data). This is not the actual IMU protocol. Do not simply switch on `isProtocolConfirmed` or change UUIDs while retaining the incompatible decoder. The roadmap assumes the supplied BLE sketch is the intended deployed firmware; H0 must confirm that.
+**Important:** H1 superseded the old Nordic-UART rep-summary protocol (`6e400...`, CRC-8, 50 Hz proposed) with the actual audited PULSE IMU raw protocol. Keep the old profile isolated for legacy tests only. The audited sketch is the source-defined target, not yet proof of the physical flashed version. Confirm that at deferred H0-P. Firmware source SHA-256 reported by H1/H2: `35876106eb3ff429156c740583faea57a6c0cbf019d59bcc01723ee46818ba24`.
 
 ## 2. Target architecture
 
-**Proposed decision:** preserve the working BLE firmware and perform motion processing on Android, in line with the supplied raw IMU protocol. Confirm this at H0. No cloud/backend is required for the integration.
+**Accepted integration direction:** preserve the existing BLE firmware and perform motion processing on Android, in line with the supplied raw IMU protocol. No cloud/backend is required for the integration.
 
 ```mermaid
 flowchart TD
@@ -94,17 +114,17 @@ Header: `flags:uint8`, `sample_count:uint8`, `seq:uint16`, `t0_us:uint32` (8 byt
 | Mode | Samples | Layout | Total size |
 |---|---:|---|---:|
 | Single | 1 | Header + six signed int16 axes | 20 bytes |
-| Batch | 2–5 | Header + N × (`dt_us:uint16` + six signed int16 axes) | 36–78 bytes |
+| Batch | 2–5 | Header + N × (`dt_us:uint16` + six signed int16 axes) | 36, 50, 64 or 78 bytes |
 
 Axis order: `ax, ay, az, gx, gy, gz`. Conversion: acceleration = raw × 9.80665 / 16384 (m/s²); gyro = raw / 131 (°/s). Use actual device timestamps (microseconds), not arrival time, for integration and rep timing.
 
-**Specification nuance:** the BLE document describes single-sample fallback below MTU 85; the sketch's `computeBatchTarget` logic actually calculates how many samples fit in `MTU - 3` and can use intermediate batch sizes. Decode from flags, count and actual payload length; do not assume every MTU below 85 uses one sample. Confirm this on the physical device. No CRC field is specified in this protocol; do not apply the old CRC-8 decoder to it.
+**Specification nuance:** the BLE document describes single-sample fallback below MTU 85; the sketch's `computeTargetBatchSize()` logic actually calculates how many samples fit in `MTU - 3` and can use intermediate batch sizes. Decode from flags, count and actual payload length; do not assume every MTU below 85 uses one sample. Confirm this on the physical device. MTU 23–38 → 1 sample (20 B), 39–52 → 2 (36 B), 53–66 → 3 (50 B), 67–80 → 4 (64 B), 81+ → 5 (78 B). Batch first `dt_us` is zero and later offsets strictly increase. No application CRC field is specified in this protocol; do not apply the old CRC-8 decoder to it.
 
 Flags: bit 3 gyro bias applied; bit 4 IMU error; bit 5 saturation; bit 6 calibration in progress; bit 7 batch. Track 16-bit sequence wrap and 32-bit microsecond timestamp wrap (~71.58 min). Distinguish delayed/out-of-order frames from actual rollover and intentional counter reset/reboot. Use separate connection epochs.
 
 ### Control / status
 
-20-byte status structure contains status flags, WHO_AM_I, I2C errors, firmware-reported dropped notifications, signed gyro bias for each axis (centidegrees/s), sample rate (centihertz), MTU, uptime. Status flags: IMU_OK, GYRO_CAL, CALIBRATING, CAL_MOTION_ERR, STREAMING, RAW_MODE, NON_STD_WHOAMI, SAT_SEEN.
+20-byte status structure contains status flags, WHO_AM_I, I2C errors, firmware-reported dropped notifications, signed gyro bias for each axis (centidegrees/s), sample rate (centihertz), MTU, uptime. Status flags bits 0–7 respectively: IMU_OK, GYRO_CAL, CALIBRATING, CAL_MOTION_ERR, STREAMING, RAW_MODE, NON_STD_WHOAMI, SAT_SEEN. A previous GYRO_CAL flag can remain set while a new CAL fails; observe the new transition and failure flags.
 
 | Command | Opcode | Purpose |
 |---|---:|---|
@@ -121,9 +141,9 @@ Use a serialized GATT command/descriptor/read queue and verify status changes af
 
 ## 4. Execution roadmap and acceptance gates
 
-### H0 — Freeze baseline and verify the physical device
+### H0-S / H0-P — Freeze baseline and verify the physical device (split gates)
 
-**Owner:** hardware team + Android developer. **Dependency:** finished device available.
+**Owner:** hardware team + Android developer. **Dependency:** archive and repository for H0-S; finished device only for deferred H0-P. H0-S is complete. The physical checklist below remains mandatory at handoff.
 
 - [ ] Record board, sensor, mounting, hardware revision, flashed firmware source/hash or version, and serial output if available. Do not reflash solely for this check.
 - [ ] Confirm the actual advertised name, service, both characteristics and permissions using nRF Connect on the physical Android phone.
@@ -132,11 +152,11 @@ Use a serialized GATT command/descriptor/read queue and verify status changes af
 - [ ] Save a small anonymized real BLE capture with UUID, negotiated MTU, time, expected actions and observed values. Save device identity/firmware metadata.
 - [ ] Confirm Android baseline from latest remote `main`; read `AGENTS.md`; create `feat/hardware-integration` from verified main. Keep original P12 version reproducible.
 
-**Gate:** physical device advertises and emits correctly sized changing IMU packets in nRF Connect; firmware identity is confirmed. If not, isolate hardware/firmware before changing Android. Record failures rather than assuming which firmware is flashed.
+**H0-S gate (complete):** audited source, baseline, compatibility matrix and fixtures. **H0-P gate (deferred):** physical device advertises and emits correctly sized changing IMU packets in nRF Connect; firmware identity is confirmed. If not, isolate hardware/firmware before changing Android. Record failures rather than assuming which firmware is flashed.
 
 ### H1 — Implement the real protocol in Android
 
-**Owner:** Antigravity / Android developer. **Dependency:** H0 contract and fixtures. Can begin implementation against source while H0 evidence is collected, but cannot mark physical acceptance before H0 passes.
+**Owner:** Antigravity / Android developer. **Dependency:** H0-S contract and fixtures. Implemented at `fa73e4b6`; H2-S hardening follows. H0-P is not a software dependency.
 
 - [ ] Create an explicit PULSE IMU v1 protocol configuration and dedicated decoder for data and status. Keep the previous protocol isolated as legacy/test-only if needed; do not weaken the existing simulator or genuine-data boundary.
 - [ ] Configure the production dependency container to use confirmed device UUIDs and real BLE provider; retain manual mode and separately labeled simulator. Remove the unconfigured-protocol blocker only for the confirmed profile.
@@ -147,24 +167,24 @@ Use a serialized GATT command/descriptor/read queue and verify status changes af
 - [ ] Preserve developer-only diagnostics and replay isolation. Display raw axes, decoded units, actual Hz, MTU, flags, missing/duplicate packets, uptime, WHO_AM_I and last error. Distinguish firmware notify failures from Android-observed gaps.
 - [ ] Add byte fixtures for single, batches 2–5, negative axes, status, rollover, missing frames, malformed payload, reconnect, RST and command/subscription failures. Verify against independent byte fixtures from the firmware/capture, not only an encoder written alongside the decoder.
 
-**Gate:** automated transport/decoder tests pass; production APK can scan, select and connect to the actual profile. No dependence on rep-summary packets for raw IMU reception. Deliver an installable debug APK for H2.
+**Software gate:** automated transport/decoder tests pass; installed application is configured to scan/select/connect to the audited profile. Actual physical connection is deferred. No dependence on rep-summary packets for raw IMU reception. Deliver an installable debug APK for H2.
 
-### H2 — Physical Android raw-data acceptance
+### H2-S — BLE corrective hardening, capture and analyzer
 
-**Owner:** hardware team + mobile tester. **Dependency:** H1 debug APK.
+**Owner:** Android developer / Antigravity. **Dependency:** H1; no physical device required. **Status:** H2 commit `16cdb632` pushed; not yet unconditionally accepted by independent reviewer.
 
-- [ ] Install on real phone; grant Nearby Devices/Bluetooth and legacy location permission only where required.
-- [ ] Open My Device → Physical BLE → Scan → Connect. Verify both subscriptions and initial status in Diagnostics.
-- [ ] Compare stationary axes and known rotation with the H0/nRF capture. Verify axis signs, units, timestamp interval and status.
-- [ ] Exercise the CAL/RAW0/START/STOP paths, reconnect, turn Bluetooth off/on, and power-cycle device. No false Connected/Tracking Ready status.
-- [ ] Run 10-minute continuous streaming capture and a 30-minute soak. Record actual sample rate, P99 interval from sensor timestamps, packet gaps, device notify errors, I2C faults, app queue overflow and memory trend.
-- [ ] Use the archive's bench targets as initial engineering targets: mean interval 10.0 ± 0.2 ms; P99 < 12 ms; zero dropped/overflow samples under the tested conditions. Record actual BLE arrival jitter separately; batch delivery is not 100 notifications/s.
+- [ ] Review H1 corrective patch report against source and tests: reject duplicate/out-of-order/overlapping samples, account for buffer loss and stream discontinuity, isolate replay, prevent stale-generation data, separate local diagnostics reset from real RST, truthful initial status/health/freshness/calibration readiness.
+- [ ] Resolve remaining queue defects identified in the handoff: operation ID must be assigned before synchronous dispatch; on ambiguous GATT operation timeout invalidate/close session rather than dispatching another indistinguishable operation; caller timeout/cancellation must remove queued operation or terminate in-flight session. Regression-test same-characteristic late callbacks and queued cancellation, not just different-characteristic mismatch.
+- [ ] Check command status freshness, failed/ambiguous RST, ingress generation and ordering, and discontinuity delivery under actual slow-consumer pressure. Avoid unrelated rewrites; patch reproducible defects only. Do not allow later H3 engine to consume stale or silently missing data.
+- [ ] Preserve bounded raw capture + export (`PulseCaptureWriter.kt`, `samples.csv`, `events.jsonl`, ZIP share) and `tools/analyze_h2_capture.py` with fixture tests. Verify data integrity, status/lifecycle evidence, writer overflow accounting and analyzer timestamps. Hardware captures are not required now.
+- [ ] Run fresh unit, instrumentation (emulator where available), lint and builds, Python analyzer tests. Report real totals, failures and unavailable tests. Preserve installable debug APK path and checksum.
+- [ ] Update roadmap, H2 corrective report/checklist and known limitations; commit/push and verify remote. Review before H3. Do not fabricate a physical test result.
 
-**Gate:** real phone receives and decodes stable physical IMU data; calibration commands and flags work; diagnostics are sufficient to isolate failures. This gate does not certify rep accuracy. If loss occurs, diagnose before H3; record tolerances and any revised acceptance criteria explicitly.
+**Software gate:** H2-S transport/capture code robust against identified failures; tested against fixtures and automated transport/emulator evidence. Physical communication remains deferred. Passing this gate allows H3; physical absence alone is not a blocker.
 
 ### H3 — Integrate motion-processing algorithms
 
-**Owner:** Android developer + algorithm owner. **Dependency:** H1 typed sample pipeline; use H2 captures for real replay.
+**Owner:** Android developer + algorithm owner. **Dependency:** H2-S corrected typed sample pipeline and review. No physical captures required; use archive reference datasets, firmware-derived fixtures and synthetic data. Real captures are replayed later if available.
 
 - [ ] Audit Python and C++ algorithm parity and choose implementation route: recommended Kotlin streaming port for maintainability, or reuse proven native C++ core via JNI if the audit demonstrates lower risk. Document the choice; no Python runtime or Streamlit inside production Android.
 - [ ] Reproduce `datasets/parity_reference_trace.csv`, `datasets/cpp_parity_trace.csv`, `datasets/parity_expected_outputs.json` and `tests/test_python_cpp_parity.py`. Keep algorithm version and source provenance. Do not blindly import platform-specific binaries or `.pio` caches.
@@ -172,9 +192,9 @@ Use a serialized GATT command/descriptor/read queue and verify status changes af
 - [ ] Convert the reference FSM into a truly streaming step implementation. Python `RepetitionStateMachine.process()` resets at the beginning of its array processing; do not rerun it on every BLE batch. Preserve state across batches and avoid growing whole-session arrays.
 - [ ] Reproduce calibration, filter initialization, coefficient values, thresholds and per-exercise profiles from the archive. Handle invalid, saturated and missing samples; no counting across unsafe gaps.
 - [ ] Validate against reference outputs: 1,200-sample parity fixture expects 3 online peaks, 3 FSM reps, 0 incomplete attempts; compare roll/pitch, filtered values, timings and attempt boundaries with documented numerical tolerances derived from the implementation. The archive's reported Python/C++ errors are reference evidence, not automatic Android acceptance.
-- [ ] Replay synthetic sample CSVs and H2 captured data; test slow/fast movements, noise, stationary periods, short interruptions, long gaps, partial attempts and changing orientation. Benchmark processing and memory on phone using bounded buffers, off the main thread.
+- [ ] Replay archive sample CSVs and synthetic sample sequences; replay genuine H2-P captures later when available; test slow/fast movements, noise, stationary periods, short interruptions, long gaps, partial attempts and changing orientation. Benchmark processing and memory in JVM/emulator now using bounded buffers, off the main thread; repeat on physical phone during H6.
 
-**Gate:** deterministic replay matches approved reference outputs; streaming processing survives batch boundaries, invalid data and long runs; no duplicate reps. Actual human movement thresholds remain to be validated in H6.
+**Software gate:** deterministic replay matches approved reference outputs; streaming processing survives batch boundaries, invalid data and long runs; no duplicate reps. Actual human movement thresholds remain to be validated in H6.
 
 ### H4 — Exercise profiles, placement and calibration workflow
 
@@ -182,12 +202,12 @@ Use a serialized GATT command/descriptor/read queue and verify status changes af
 
 - [ ] Map stable Android exercise IDs to reference profiles and validated mounting positions; do not match solely by display name or silently use a generic profile.
 - [ ] Use the reference placements: forearm for curls, shoulder press and triceps extension; thigh for squat, lunge and leg extension; upper back for push-up and plank. These are candidate mappings, not proof every equipment variant works.
-- [ ] Start with Bicep Curl on forearm (angular) and Squat on thigh (angular segment signal). Confirm axis alignment, initial posture, movement direction, exercise profile and repeatability. Expand only after reference validation. Map a Barbell Back Squat to a thigh-segment metric only if actual setup confirms that it is appropriate; do not call it bar travel.
+- [ ] Start with Bicep Curl on forearm (angular) and Squat on thigh (angular segment signal). Define and test axis alignment, initial posture, movement direction, exercise profile and repeatability with fixtures; confirm actual placement in H6. Expand only after reference/fixture validation, label physical validation pending. Map a Barbell Back Squat to a thigh-segment metric only if actual setup confirms that it is appropriate; do not call it bar travel.
 - [ ] Explicitly distinguish stationary firmware gyro calibration, Android placement/orientation baseline, and exercise-specific calibration. Invalidate calibration after relevant device/mount/exercise changes or sensor faults; use real status, not a static Boolean.
 - [ ] Define which reference incomplete attempts become app PARTIAL reps. Python FSM records incomplete/rejected attempts separately; reject noise, invalid duration, gaps and aborted attempts rather than counting all as partials. Agree on minimum valid movement and Full/Partial rules with algorithm owner.
 - [ ] Maintain per-exercise capability matrix: measurement signal, placement, calibration requirements, expected units, confidence, status and validation evidence. Unsupported exercises remain manual; plank is isometric and must not produce fake reps.
 
-**Gate:** at least one selected angular exercise has verified placement/calibration and repeatable streaming detection. Unsupported metrics and exercise variants are explicitly unavailable. No claims of whole-body form or joint angles from unobserved segments.
+**Software gate:** at least Bicep Curl and Squat candidate profiles have explicit placement instructions, calibration states, stable IDs and repeatable fixture-based streaming detection where reference evidence permits. Real mounting and accuracy are pending H6. Unsupported metrics and exercise variants are explicitly unavailable. No claims of whole-body form or joint angles from unobserved segments.
 
 ### H5 — Connect the algorithms to the existing application
 
@@ -202,11 +222,48 @@ Use a serialized GATT command/descriptor/read queue and verify status changes af
 - [ ] Verify Workout Results, Session Details, History and Progress receive actual valid data. Preserve manual load, volume, manual fallback, workout/rest timing, recovery and direct weight input. No unrelated screen redesign.
 - [ ] Audit every device-related UI element: actual source, processing, binding, persistence, unsupported behavior and automated/physical evidence. Remove or hide unsupported battery/distance display if the firmware cannot provide it.
 
-**Gate:** raw transport fixtures and physical replay produce correct UI events, chart updates and persisted measurements; results survive restart and are visible in genuine analytics only when sourced from actual hardware. Automated replay data must never pollute genuine user workouts.
+**Software gate:** raw transport fixtures and reference replay produce correct UI events, chart updates and persisted measurements in isolated test data; results survive restart. Genuine production analytics require actual hardware provenance. Physical confirmation is deferred. Automated replay data must never pollute genuine user workouts.
+
+### H7 — Final application regression and release candidate
+
+**Owner:** Android developer + QA. **Dependency:** H5 software acceptance. Physical validation is deferred; produce a software candidate, not a physically validated release.
+
+- [ ] Re-run all existing P12 unit, instrumentation, migration and UI tests plus new BLE, streaming and accuracy regression tests. Run lint and Debug/Release builds. Report actual failures/skips; do not weaken tests.
+- [ ] Test clean install, upgrade from P12, permissions, Bluetooth off, manual-only mode, device-assisted mode, process recreation and owner isolation. Check visual/accessibility regressions on emulator and representative viewports; defer physical phone/device checks when unavailable.
+- [ ] Verify debug diagnostics/replay not exposed accidentally in production; no secrets, raw personal captures, `.pio`, caches, build junk or private signing credentials committed.
+- [ ] Prepare installable signed debug APK and authorized release artifact if signing configuration exists. Record version, commit, checksum, build type and installation instructions. Do not claim unsigned release APK is installable.
+- [ ] Update README with actual hardware architecture, connection/setup steps, fresh emulator/application screenshots with evidence labels and current validation scope; actual physical screenshots follow H6. Update hardware contract, testing guide, limitations and exercise capability matrix; replace proposed contract with confirmed actual protocol while preserving historical reference appropriately.
+
+**Software gate:** clean install works on emulator/available Android target, prior Android features and new end-to-end fixture tests pass, artifact/evidence links reproducible. Produce an installable team-test APK; label physical validation pending. No public production release.
+
+### H8-A — Main synchronization and hardware-team handoff (software candidate)
+
+**Owner:** project lead + Android developer. **Dependency:** H7 and independent review/owner approval for merge.
+
+- [ ] Review all hardware-integration commits, run full regression, verify no unrelated changes, push and obtain approval to merge.
+- [ ] Merge verified H0–H7 software work into `main` without rewriting history. Verify remote main SHA and build/test from final main. Confirm README/gallery render, source, assets, configs and migrations available from clean clone.
+- [ ] Provide installable debug/team-test APK with commit, checksum, version and download/delivery path. Do not require private signing keys or commit binaries unless authorized; tag candidate only with approval.
+- [ ] Deliver firmware identity checklist, supported/candidate exercise matrix, mounting diagrams/instructions, app connection/calibration/measurement demo workflow, capture/analyzer and consolidated deferred physical checklist. Ensure the developer-only diagnostic tooling is accessible in the designated team-test build, not publicly exposed in release.
+- [ ] Hardware team should install APK, connect, calibrate, select exercise, perform sets, inspect results/history and export logs. Provide issue template with phone/API, firmware hash, build SHA, placement, expected/actual behavior, screenshots, capture ZIP and reproducible steps.
+
+**Gate:** complete software candidate and verified source available for team testing; all outstanding physical gates clearly documented. Do not label candidate as final validated release.
+
+### H2-P — Physical Android raw-data acceptance (deferred after H8-A)
+
+**Owner:** hardware team + mobile tester. **Dependency:** final H8-A handoff APK, deferred H0-P evidence.
+
+- [ ] Install on real phone; grant Nearby Devices/Bluetooth and legacy location permission only where required.
+- [ ] Open My Device → Physical BLE → Scan → Connect. Verify both subscriptions and initial status in Diagnostics.
+- [ ] Compare stationary axes and known rotation with the H0/nRF capture. Verify axis signs, units, timestamp interval and status.
+- [ ] Exercise the CAL/RAW0/START/STOP paths, reconnect, turn Bluetooth off/on, and power-cycle device. No false Connected/Tracking Ready status.
+- [ ] Run 10-minute continuous streaming capture and a 30-minute soak. Record actual sample rate, P99 interval from sensor timestamps, packet gaps, device notify errors, I2C faults, app queue overflow and memory trend.
+- [ ] Use the archive's bench targets as initial engineering targets: mean interval 10.0 ± 0.2 ms; P99 < 12 ms; zero dropped/overflow samples under the tested conditions. Record actual BLE arrival jitter separately; batch delivery is not 100 notifications/s.
+
+**Gate:** real phone receives and decodes stable physical IMU data; calibration commands and flags work; diagnostics are sufficient to isolate failures. This gate does not certify rep accuracy. If loss occurs, diagnose before physical measurement acceptance and final validated release; record tolerances and any revised acceptance criteria explicitly.
 
 ### H6 — Physical movement accuracy and robustness validation
 
-**Owner:** hardware + algorithm + QA team. **Dependency:** H5 test build.
+**Owner:** hardware + algorithm + QA team. **Dependency:** H8-A final software handoff APK plus deferred H0-P/H2-P physical communication acceptance.
 
 - [ ] Prepare controlled movement trials with safe light/no loads, a fixed placement guide and human/video reference timing. Start with supported curl/squat movements, then expand the approved profiles one by one.
 - [ ] Record actual and predicted full reps, partials, false positives, false negatives, per-rep timing, segment ROM and uncertainty. Reference ROM requires a suitable reference instrument or validated video method; do not compare thigh tilt to knee joint ROM or bar travel.
@@ -215,31 +272,19 @@ Use a serialized GATT command/descriptor/read queue and verify status changes af
 - [ ] Run complete workout → finish → History → Session Details → Progress → restart app. Compare stored values to captured measurements. Record actual on-device logs and screenshots with origin labels.
 - [ ] Conduct longer 30–60 minute phone/device soak, measure battery impact, queue loss, memory growth and UI responsiveness. Record actual conditions and results.
 
-**Gate:** approved demo exercises pass the agreed physical criteria on the actual ESP32 and at least one real Android phone. Record failed or unsupported profiles rather than marking the whole catalog hardware-validated. Broader human-subject validation remains separate if not performed.
+**Physical gate:** approved demo exercises pass the agreed physical criteria on the actual ESP32 and at least one real Android phone. Record failed or unsupported profiles rather than marking the whole catalog hardware-validated. Broader human-subject validation remains separate if not performed.
 
-### H7 — Final application regression and release candidate
+### H8-B — Physical feedback, correction and final validated release
 
-**Owner:** Android developer + QA. **Dependency:** H6 physical acceptance or documented release blockers.
+**Owner:** project lead + hardware/algorithm/Android teams. **Dependency:** actual physical results from H0-P, H2-P and H6.
 
-- [ ] Re-run all existing P12 unit, instrumentation, migration and UI tests plus new BLE, streaming and accuracy regression tests. Run lint and Debug/Release builds. Report actual failures/skips; do not weaken tests.
-- [ ] Test clean install, upgrade from P12, permissions, Bluetooth off, manual-only mode, device-assisted mode, process recreation and owner isolation. Check visual/accessibility regressions on real phone and representative viewports.
-- [ ] Verify debug diagnostics/replay not exposed accidentally in production; no secrets, raw personal captures, `.pio`, caches, build junk or private signing credentials committed.
-- [ ] Prepare installable signed debug APK and authorized release artifact if signing configuration exists. Record version, commit, checksum, build type and installation instructions. Do not claim unsigned release APK is installable.
-- [ ] Update README with actual hardware architecture, connection/setup steps, screenshots from real device and current validation scope. Update hardware contract, testing guide, limitations and exercise capability matrix; replace proposed contract with confirmed actual protocol while preserving historical reference appropriately.
+- [ ] Triage hardware-team evidence at the correct boundary (firmware, BLE, processing, calibration/profile, UI, persistence). Patch verified defects on a focused branch; re-run relevant software and physical regression tests. Preserve unrelated behavior.
+- [ ] Tune documented profile/placement thresholds from actual evidence, keep source/algorithm version and validation records. Do not weaken criteria to hide failures; obtain approval for any explicit tolerance revision.
+- [ ] Confirm approved physical gates and exercise accuracy matrix. Re-run full final QA and build from reviewed main after approved merge. Verify actual supported demo workflow, recovery, and analytics persistence.
+- [ ] Finalize README, installation, evidence, release notes and known limitations. Provide authorized signed release artifact if credentials exist; otherwise report unsigned release blocker and distribute signed debug/team-test APK as appropriate. No unauthorized public publishing.
+- [ ] Final report: main SHA, APK checksum, firmware hash, physical evidence, passed/failed exercise profiles, residual limitations and approval status.
 
-**Gate:** clean install works, prior Android features pass, approved physical tests pass, and artifact/evidence links are reproducible. Do not publish or claim final release if physical blockers remain.
-
-### H8 — Merge, handoff and demonstration
-
-**Owner:** project lead + team. **Dependency:** H7 and review approval.
-
-- [ ] Review branch diff and actual evidence; push `feat/hardware-integration`; obtain independent review and project-lead approval before merge.
-- [ ] Merge verified changes into main without rewriting history. Verify remote main SHA and build/test from final main. Confirm README/gallery render and all code/config/assets required by another developer are present.
-- [ ] Tag the approved integration release and attach APK if authorized. Maintain known limitations and physical validation coverage.
-- [ ] Prepare demonstration checklist: power pod → open app → connect → calibrate → choose supported exercise → Start Set → perform reps → chart/counter update → Finish Set → results/history; demonstrate safe manual fallback.
-- [ ] Handoff firmware source/version, Android commit, reference algorithm versions, wiring/placement documentation supplied by hardware team, validation evidence and troubleshooting guide.
-
-**Gate:** evaluator can install and demonstrate the confirmed hardware/software workflow without needing previous chat history. If a gate is blocked, publish accurate status and retain previous stable main until authorized.
+**Gate:** actual real pod + real phone validation passed for documented supported scope; verified final main source and tested artifact delivered. Unvalidated profiles remain explicitly limited/manual.
 
 ---
 
@@ -285,10 +330,10 @@ For each failing stage record phone model/API, firmware version, Android SHA, op
 |---|---|---|
 | Hardware owner | H0/H2/H6 device setup, captures, calibration and firmware behavior | Exact firmware, BLE traces, placement guide |
 | Algorithm owner | H3/H4/H6 parity, profiles, measurement definitions and thresholds | Reference outputs, profile matrix, accuracy report |
-| Android owner / Antigravity | H1/H3/H5/H7 app integration, tests and APK | Reviewed code, debug builds, data-flow evidence |
+| Android owner / Antigravity | H1/H2-S/H3/H4/H5/H7 app integration, tests and APK | Reviewed code, debug builds, data-flow evidence |
 | QA / project lead | Gate approval, independent physical checks, H8 merge and demonstration | Acceptance matrix, release record, blocker list |
 
-Parallelize H0 capture, H1 decoder preparation and H3 reference audit. Do not block BLE connectivity testing on completing ML or form analysis. Do not optimize or expand unsupported exercises before first physical end-to-end proof.
+Software-first execution: H2-S review/corrections → H3 → H4 → H5 → H7 → H8-A. Hardware team performs deferred H0-P/H2-P/H6 afterward. Physical unavailability is not a software blocker. Use reference fixtures now; only physical evidence establishes real-world accuracy. No unnecessary expansion into unsupported exercises, ML or form scoring.
 
 ## 8. Required repository deliverables
 
@@ -307,35 +352,27 @@ ML exercise recognition, automated form scoring, fatigue scoring, distance senso
 
 ## 9. Immediate Antigravity instruction
 
-> Start H0/H1 from the latest verified main. Read the actual `Pulse Algo.rar` BLE specification and sketch, inspect the current Android implementation, and replace the incompatible proposed profile with the confirmed raw IMU profile. Build a typed data/status decoder and real BLE transport integration with test fixtures. Preserve all P12 features. Deliver a debug APK and exact physical phone testing instructions for H2. Do not claim physical success without hardware evidence. Do not start implementing new ML or redesigning UI. After H2 passes, proceed with H3–H8 in order, recording acceptance evidence at each gate. Do not merge until the project lead approves verified work.
+Read `PULSE_ANTIGRAVITY_HANDOFF.md` and this revised roadmap completely; fetch and verify latest remote state. Continue the existing `feat/hardware-integration` branch from the H2 checkpoint, not from main or from P0. First close the targeted H2-S corrective review findings and run relevant regressions. After review approval, execute H3 against the archived reference algorithms and fixtures, then H4/H5/H7/H8-A one approved phase at a time. Do not wait for the physical device. Do not automatically merge or advance beyond an authorized phase. Update repository roadmap and reports to reflect this revised sequence, including removal of any stale physical-first dependency text.
 
 ### Status reporting template (update after every gate)
 
-> **Revised Execution Order (Physical Hardware Unavailable to Android Team):**  
-> Because the physical ESP32 `PULSE-IMU-01` device is currently with the hardware team, software implementation proceeds in full before physical handoff:  
-> 1. H0 — Firmware & Hardware Software Audit (**Software Complete**, Physical Deferred)  
-> 2. H1 — Real BLE Protocol Implementation (**Software Complete**)  
-> 3. H2 — BLE Corrective Hardening & Testing Infrastructure (**Software Complete — Ready for H3 — Physical Validation Deferred**)  
-> 4. H3 — Motion Processing & Measurement Algorithm Integration  
-> 5. H4 — Exercise Profiles & Calibration Workflows  
-> 6. H5 — Workout UI, Live Performance, Persistence & Analytics Integration  
-> 7. H7 — Full Application Regression, Stabilization & APK Preparation  
-> 8. H8-A — Main Branch Synchronization & Hardware Team Handoff  
-> 9. Deferred Physical H0/H2 Checks & H6 — Real Hardware Communication & Accuracy Validation  
-> 10. H8-B — Physical Feedback Fixes & Final Validated Release
+| Gate | Current status | Evidence / next action |
+|---|---|---|
+| H0-S audit | Complete | `docs/H0_FIRMWARE_AUDIT.md`, `docs/H0_VALIDATION_REPORT.md` |
+| H1 protocol | Implemented | `docs/H1_IMPLEMENTATION_REPORT.md`, H1 commit `fa73e4b6` |
+| H2-S hardening | **Software Complete — Ready for H3 — Physical Validation Deferred** | `docs/H1_CORRECTIVE_PATCH_REPORT.md`, `docs/H2_PHYSICAL_VALIDATION_REPORT.md` |
+| H3 algorithm parity | Pending | Next after H2-S corrections/review |
+| H4 profiles/calibration | Pending | Fixture-based calibration/placement acceptance |
+| H5 UI/persistence | Pending | End-to-end raw fixture → metrics → Room |
+| H7 candidate | Pending | Full software regression, installable APK |
+| H8-A handoff/main | Pending | Review and approved merge |
+| H0-P firmware/nRF | Deferred | Hardware team verifies exact flashed firmware |
+| H2-P physical raw | Deferred | Real phone capture and soak |
+| H6 physical accuracy | Deferred | Controlled human trials with reference |
+| H8-B final validation | Pending | Physical feedback, fixes, approval |
 
-| Gate | Status | Evidence | Blocker / next action |
-|---|---|---|---|
-| H0 Firmware identity + nRF proof | **Software Audit Complete — Physical Deferred** | `docs/H0_FIRMWARE_AUDIT.md`, `docs/H0_VALIDATION_REPORT.md` | Deferred to hardware team handoff (`docs/H2_EXECUTION_CHECKLIST.md`) |
-| H1 Android actual protocol | **Software Complete (Hardened in H2)** | `docs/H1_IMPLEMENTATION_REPORT.md`, `docs/H1_CORRECTIVE_PATCH_REPORT.md` | Proceed to H3 after review |
-| H2 Real phone raw data | **Software Complete — Physical Deferred** | `docs/H2_STREAM_PERFORMANCE_REPORT.md`, `docs/H2_PHYSICAL_VALIDATION_REPORT.md` | Physical Gates B/C/D deferred to hardware team handoff |
-| H3 Algorithm parity | Pending | — | Streaming implementation |
-| H4 Profiles/calibration | Pending | — | Validate supported placements |
-| H5 UI/persistence | Pending | — | Wire real events and chart |
-| H6 Physical accuracy | Pending | — | Controlled human trials |
-| H7 Release candidate | Pending | — | Regression and build |
-| H8 Main + final handoff | Pending | — | Review and approval |
+**Software definition of done:** application has fully implemented sensor-to-workout processing against the audited firmware, deterministic parity and end-to-end tests, honest measurement provenance, robust failure recovery, a verified installable APK and documented hardware-team handoff. Physical absence does not prevent this gate.
 
-**Definition of done:** a real pod connects to a real Android phone using the confirmed BLE firmware, streams valid data, passes calibration, counts validated supported exercises, updates the waveform with measured data, stores records correctly and survives documented failure scenarios. Unsupported measurements remain unavailable and the final main branch contains the verified release source.
+**Final validated-product definition of done:** real pod and real Android phone pass H0-P/H2-P/H6, supported movement accuracy and stored measurements are verified, feedback corrections are complete, and final reviewed main matches delivered artifact. Unsupported measurements remain unavailable.
 
-**Evidence boundary:** This roadmap is based on direct inspection of the archive's BLE specification, firmware code, algorithm references, profiles and engineering reports, and the previously verified Android main code/report. No APK was built, physical device tested, or algorithm tests rerun while preparing this roadmap. All H gates are pending verification, not claims that the hardware team's completed device is defective. Proposed engineering choices and demo thresholds require team approval. The archive contains two firmware implementations; the actual flashed version is a required confirmation.
+**Evidence boundary:** revised from the original supplied roadmap and GitHub H0–H2 reports/source excerpts. The hardware team's device is unavailable; no physical BLE capture, test run, build, fresh Figma inspection or APK verification was performed by the handoff author. H2 agent-reported results are not independent execution. Exact flashed firmware and real-world placement/accuracy remain pending. Treat GitHub head as a snapshot; fetch again before implementation.

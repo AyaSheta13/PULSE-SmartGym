@@ -15,6 +15,12 @@ enum class CallbackMatchStatus {
     AMBIGUOUS_LATE_OR_MISMATCHED,
 }
 
+enum class GattCancelResult {
+    REMOVED_BEFORE_DISPATCH,
+    IN_FLIGHT_AMBIGUOUS,
+    NOT_FOUND,
+}
+
 data class GattCallbackResolution(
     val status: CallbackMatchStatus,
     val operationId: Long? = null,
@@ -24,9 +30,12 @@ data class GattCallbackResolution(
 
 /**
  * Pure-Kotlin serialized GATT operation queue with strict callback matching (operation type,
- * characteristic UUID, descriptor UUID, and connection token) and stale-timeout protection.
+ * characteristic UUID, descriptor UUID, and connection token), pre-dispatch operation IDs,
+ * queue-aware cancellation, and conservative session invalidation on timeout or ambiguity.
  */
-class GattOperationQueue {
+class GattOperationQueue(
+    private val onAmbiguousSession: (token: Long, reason: String) -> Unit = { _, _ -> },
+) {
 
     data class Entry(
         val id: Long,
@@ -35,8 +44,8 @@ class GattOperationQueue {
         val characteristicUuid: String,
         val descriptorUuid: String? = null,
         val description: String,
-        val initiate: () -> Boolean,
-        val onComplete: (success: Boolean, failReason: String?) -> Unit,
+        val initiate: (opId: Long) -> Boolean,
+        val onComplete: (opId: Long, success: Boolean, failReason: String?) -> Unit,
     )
 
     private val idCounter = AtomicLong(0L)
@@ -49,14 +58,16 @@ class GattOperationQueue {
 
     fun activeOperationId(): Long? = synchronized(lock) { active?.id }
 
+    fun queuedCount(): Int = synchronized(lock) { queue.size }
+
     fun enqueue(
         token: Long,
         kind: GattOpKind,
         characteristicUuid: String,
         descriptorUuid: String? = null,
         description: String,
-        initiate: () -> Boolean,
-        onComplete: (success: Boolean, failReason: String?) -> Unit,
+        initiate: (opId: Long) -> Boolean,
+        onComplete: (opId: Long, success: Boolean, failReason: String?) -> Unit,
     ): Long {
         val op = Entry(
             id = nextOperationId(),
@@ -77,6 +88,43 @@ class GattOperationQueue {
             dispatchNext()
         }
         return op.id
+    }
+
+    fun cancel(
+        operationId: Long,
+        reason: String = "Operation canceled",
+    ): GattCancelResult {
+        var removedQueued: Entry? = null
+        var activeMatched: Entry? = null
+        val remainingToFail = mutableListOf<Entry>()
+        synchronized(lock) {
+            val iter = queue.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                if (entry.id == operationId) {
+                    iter.remove()
+                    removedQueued = entry
+                    break
+                }
+            }
+            if (removedQueued == null && active?.id == operationId) {
+                activeMatched = active
+                active = null
+                while (queue.isNotEmpty()) {
+                    remainingToFail.add(queue.removeFirst())
+                }
+            }
+        }
+        removedQueued?.let {
+            it.onComplete(it.id, false, reason)
+            return GattCancelResult.REMOVED_BEFORE_DISPATCH
+        }
+        activeMatched?.let {
+            it.onComplete(it.id, false, reason)
+            remainingToFail.forEach { q -> q.onComplete(q.id, false, "GATT session invalidated: $reason") }
+            return GattCancelResult.IN_FLIGHT_AMBIGUOUS
+        }
+        return GattCancelResult.NOT_FOUND
     }
 
     fun onDescriptorWrite(
@@ -122,8 +170,15 @@ class GattOperationQueue {
         successStatus = successStatus,
     )
 
+    /**
+     * Handles an operation timeout. Because Android GATT has no per-operation transaction ID,
+     * a timed-out in-flight operation leaves the GATT session ambiguous; we fail the timed-out
+     * operation, fail all queued operations on that session, and invoke [onAmbiguousSession]
+     * instead of dispatching another operation on the same GATT instance.
+     */
     fun onTimeout(operationId: Long, currentToken: Long): Boolean {
         val timedOut: Entry
+        val queuedToFail = mutableListOf<Entry>()
         synchronized(lock) {
             val cur = active
             if (cur == null || cur.id != operationId || cur.token != currentToken) {
@@ -136,9 +191,14 @@ class GattOperationQueue {
                 val oldest = timedOutOps.keys.firstOrNull()
                 if (oldest != null) timedOutOps.remove(oldest)
             }
+            while (queue.isNotEmpty()) {
+                queuedToFail.add(queue.removeFirst())
+            }
         }
-        timedOut.onComplete(false, "GATT operation timed out: ${timedOut.description}")
-        dispatchNext()
+        val reason = "GATT operation timed out: ${timedOut.description}"
+        timedOut.onComplete(timedOut.id, false, reason)
+        queuedToFail.forEach { it.onComplete(it.id, false, "Aborted due to prior timeout: ${timedOut.description}") }
+        onAmbiguousSession(currentToken, reason)
         return true
     }
 
@@ -152,7 +212,7 @@ class GattOperationQueue {
             }
             timedOutOps.clear()
         }
-        toFail.forEach { it.onComplete(false, reason) }
+        toFail.forEach { it.onComplete(it.id, false, reason) }
     }
 
     private fun resolveCallback(
@@ -163,7 +223,9 @@ class GattOperationQueue {
         gattStatus: Int,
         successStatus: Int,
     ): GattCallbackResolution {
-        val matched: Entry
+        var matched: Entry? = null
+        var earlyResolution: GattCallbackResolution? = null
+        var ambiguousReason: String? = null
         synchronized(lock) {
             val cur = active
             if (cur == null) {
@@ -172,56 +234,66 @@ class GattOperationQueue {
                         it.kind == expectedKind &&
                         it.characteristicUuid.equals(characteristicUuid, ignoreCase = true)
                 }
-                return if (lateOp != null) {
-                    GattCallbackResolution(
-                        status = CallbackMatchStatus.AMBIGUOUS_LATE_OR_MISMATCHED,
-                        operationId = lateOp.id,
-                        kind = expectedKind,
-                        description = "Late callback after timeout for ${lateOp.description}",
-                    )
+                val reason = if (lateOp != null) {
+                    "Late callback after timeout for ${lateOp.description}"
                 } else {
-                    GattCallbackResolution(
-                        status = CallbackMatchStatus.AMBIGUOUS_LATE_OR_MISMATCHED,
-                        kind = expectedKind,
-                        description = "Unexpected $expectedKind callback with no active operation ($characteristicUuid)",
-                    )
+                    "Unexpected $expectedKind callback with no active operation ($characteristicUuid)"
                 }
-            }
-            if (cur.token != token) {
-                return GattCallbackResolution(
+                ambiguousReason = reason
+                earlyResolution = GattCallbackResolution(
+                    status = CallbackMatchStatus.AMBIGUOUS_LATE_OR_MISMATCHED,
+                    operationId = lateOp?.id,
+                    kind = expectedKind,
+                    description = reason,
+                )
+            } else if (cur.token != token) {
+                earlyResolution = GattCallbackResolution(
                     status = CallbackMatchStatus.IGNORED_STALE_TOKEN,
                     kind = expectedKind,
                 )
-            }
-            val descMatches = expectedKind != GattOpKind.SUBSCRIBE_CCCD ||
-                (cur.descriptorUuid != null && descriptorUuid != null && cur.descriptorUuid.equals(descriptorUuid, ignoreCase = true))
-            val matches = cur.kind == expectedKind &&
-                cur.characteristicUuid.equals(characteristicUuid, ignoreCase = true) &&
-                descMatches
+            } else {
+                val descMatches = expectedKind != GattOpKind.SUBSCRIBE_CCCD ||
+                    (cur.descriptorUuid != null && descriptorUuid != null && cur.descriptorUuid.equals(descriptorUuid, ignoreCase = true))
+                val matches = cur.kind == expectedKind &&
+                    cur.characteristicUuid.equals(characteristicUuid, ignoreCase = true) &&
+                    descMatches
 
-            if (!matches) {
-                return GattCallbackResolution(
-                    status = CallbackMatchStatus.AMBIGUOUS_LATE_OR_MISMATCHED,
-                    operationId = cur.id,
-                    kind = expectedKind,
-                    description = "Mismatched callback ($expectedKind, $characteristicUuid) while waiting for ${cur.description}",
-                )
+                if (!matches) {
+                    val reason = "Mismatched callback ($expectedKind, $characteristicUuid) while waiting for ${cur.description}"
+                    ambiguousReason = reason
+                    earlyResolution = GattCallbackResolution(
+                        status = CallbackMatchStatus.AMBIGUOUS_LATE_OR_MISMATCHED,
+                        operationId = cur.id,
+                        kind = expectedKind,
+                        description = reason,
+                    )
+                } else {
+                    matched = cur
+                    active = null
+                }
             }
-            matched = cur
-            active = null
         }
 
+        if (earlyResolution != null) {
+            if (ambiguousReason != null) {
+                onAmbiguousSession(token, ambiguousReason!!)
+            }
+            return earlyResolution!!
+        }
+
+        val completed = matched!!
         val ok = gattStatus == successStatus
-        matched.onComplete(
+        completed.onComplete(
+            completed.id,
             ok,
-            if (ok) null else "${matched.description} failed (GATT status=$gattStatus)",
+            if (ok) null else "${completed.description} failed (GATT status=$gattStatus)",
         )
         dispatchNext()
         return GattCallbackResolution(
             status = if (ok) CallbackMatchStatus.MATCHED_SUCCESS else CallbackMatchStatus.MATCHED_FAILURE,
-            operationId = matched.id,
-            kind = matched.kind,
-            description = matched.description,
+            operationId = completed.id,
+            kind = completed.kind,
+            description = completed.description,
         )
     }
 
@@ -233,14 +305,14 @@ class GattOperationQueue {
                 next = queue.removeFirst()
                 active = next
             }
-            val started = runCatching { next.initiate() }.getOrDefault(false)
+            val started = runCatching { next.initiate(next.id) }.getOrDefault(false)
             if (started) return
             synchronized(lock) {
                 if (active?.id == next.id) {
                     active = null
                 }
             }
-            next.onComplete(false, "Failed to initiate GATT operation: ${next.description}")
+            next.onComplete(next.id, false, "Failed to initiate GATT operation: ${next.description}")
         }
     }
 }

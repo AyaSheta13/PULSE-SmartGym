@@ -1,6 +1,6 @@
 # H2 Physical Android Testing Guide (`PULSE-IMU-01`)
 
-**Target Build:** `app/build/outputs/apk/debug/app-debug.apk` (`versionName=1.0`, `versionCode=1`, SHA-256 `853dbd578889e0f01016abf4b08e020d8b0819db4a612aa6b50f4be4f9d19275`)
+**Target Build:** `app/build/outputs/apk/debug/app-debug.apk` (`versionName=1.0`, `versionCode=1`, SHA-256 `91617033dc1f719ebf139f480c824966305bd4b16d98a504e1e07ede3d6c3c25`)
 
 ---
 

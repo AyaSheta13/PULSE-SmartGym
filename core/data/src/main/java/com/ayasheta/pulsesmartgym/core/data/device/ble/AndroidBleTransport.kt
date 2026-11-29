@@ -28,17 +28,19 @@ import com.ayasheta.pulsesmartgym.core.model.device.DeviceDescriptor
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceOperationError
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceOperationResult
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceProviderType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withTimeout
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -78,7 +80,9 @@ class AndroidBleTransport(
     @Volatile
     private var userInitiatedDisconnect: Boolean = false
 
-    private val gattQueue = GattOperationQueue()
+    private val gattQueue = GattOperationQueue(
+        onAmbiguousSession = { token, reason -> handleAmbiguousGattSession(token, reason) },
+    )
     private val timeoutJobsLock = Any()
     private val activeTimeoutJobs = HashMap<Long, Job>()
     private val servicesDiscoveryStarted = AtomicBoolean(false)
@@ -304,14 +308,13 @@ class AndroidBleTransport(
 
         val deferred = CompletableDeferred<Boolean>()
         val payloadCopy = payload.copyOf()
-        var opId = 0L
-        opId = gattQueue.enqueue(
+        val opId = gattQueue.enqueue(
             token = token,
             kind = GattOpKind.WRITE_CHARACTERISTIC,
             characteristicUuid = characteristicUuid,
             description = "Write $characteristicUuid",
-            initiate = {
-                scheduleOperationTimeout(opId, token)
+            initiate = { id ->
+                scheduleOperationTimeout(id, token)
                 runCatching {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         gatt.writeCharacteristic(char, payloadCopy, writeType) ==
@@ -326,8 +329,8 @@ class AndroidBleTransport(
                     }
                 }.getOrDefault(false)
             },
-            onComplete = { success, failReason ->
-                cancelOperationTimeout(opId)
+            onComplete = { id, success, failReason ->
+                cancelOperationTimeout(id)
                 deferred.complete(success)
                 if (!success && failReason != null) {
                     emitLifecycleEvent(
@@ -341,9 +344,20 @@ class AndroidBleTransport(
                 }
             },
         )
-        return withTimeoutOrNull(activeConfig.gattOperationTimeoutMs + 250L) {
-            deferred.await()
-        } ?: false
+        return try {
+            withTimeout(activeConfig.gattOperationTimeoutMs + 250L) {
+                deferred.await()
+            }
+        } catch (ce: CancellationException) {
+            when (gattQueue.cancel(opId, "Write canceled or caller timed out")) {
+                GattCancelResult.REMOVED_BEFORE_DISPATCH, GattCancelResult.NOT_FOUND -> Unit
+                GattCancelResult.IN_FLIGHT_AMBIGUOUS -> {
+                    handleAmbiguousGattSession(token, "Write $characteristicUuid canceled while in flight")
+                }
+            }
+            if (ce !is TimeoutCancellationException) throw ce
+            false
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -358,24 +372,34 @@ class AndroidBleTransport(
         if ((char.properties and BluetoothGattCharacteristic.PROPERTY_READ) == 0) return false
 
         val deferred = CompletableDeferred<Boolean>()
-        var opId = 0L
-        opId = gattQueue.enqueue(
+        val opId = gattQueue.enqueue(
             token = token,
             kind = GattOpKind.READ_CHARACTERISTIC,
             characteristicUuid = characteristicUuid,
             description = "Read $characteristicUuid",
-            initiate = {
-                scheduleOperationTimeout(opId, token)
+            initiate = { id ->
+                scheduleOperationTimeout(id, token)
                 runCatching { gatt.readCharacteristic(char) }.getOrDefault(false)
             },
-            onComplete = { success, _ ->
-                cancelOperationTimeout(opId)
+            onComplete = { id, success, _ ->
+                cancelOperationTimeout(id)
                 deferred.complete(success)
             },
         )
-        return withTimeoutOrNull(activeConfig.gattOperationTimeoutMs + 250L) {
-            deferred.await()
-        } ?: false
+        return try {
+            withTimeout(activeConfig.gattOperationTimeoutMs + 250L) {
+                deferred.await()
+            }
+        } catch (ce: CancellationException) {
+            when (gattQueue.cancel(opId, "Read canceled or caller timed out")) {
+                GattCancelResult.REMOVED_BEFORE_DISPATCH, GattCancelResult.NOT_FOUND -> Unit
+                GattCancelResult.IN_FLIGHT_AMBIGUOUS -> {
+                    handleAmbiguousGattSession(token, "Read $characteristicUuid canceled while in flight")
+                }
+            }
+            if (ce !is TimeoutCancellationException) throw ce
+            false
+        }
     }
 
     override fun close() {
@@ -417,6 +441,17 @@ class AndroidBleTransport(
             runCatching { appContext.unregisterReceiver(bluetoothStateReceiver) }
             bluetoothStateReceiverRegistered = false
         }
+    }
+
+    private fun handleAmbiguousGattSession(token: Long, reason: String) {
+        if (token != activeGattToken) return
+        closeGattOnly()
+        emitLifecycleEvent(
+            BleTransportEvent.Error(
+                DeviceOperationError.HANDSHAKE_FAILED,
+                reason,
+            ),
+        )
     }
 
     @SuppressLint("MissingPermission")
@@ -486,15 +521,14 @@ class AndroidBleTransport(
             BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
         }
         val charUuid = characteristic.uuid.toString()
-        var opId = 0L
-        opId = gattQueue.enqueue(
+        gattQueue.enqueue(
             token = token,
             kind = GattOpKind.SUBSCRIBE_CCCD,
             characteristicUuid = charUuid,
             descriptorUuid = CCCD_UUID.toString(),
             description = "Subscribe $label ($charUuid)",
-            initiate = {
-                scheduleOperationTimeout(opId, token)
+            initiate = { id ->
+                scheduleOperationTimeout(id, token)
                 val notifEnabled = runCatching { gatt.setCharacteristicNotification(characteristic, true) }.getOrDefault(false)
                 if (!notifEnabled) {
                     false
@@ -511,8 +545,8 @@ class AndroidBleTransport(
                     }.getOrDefault(false)
                 }
             },
-            onComplete = { success, failReason ->
-                cancelOperationTimeout(opId)
+            onComplete = { id, success, failReason ->
+                cancelOperationTimeout(id)
                 if (!success) {
                     emitLifecycleEvent(
                         BleTransportEvent.Error(
@@ -656,18 +690,17 @@ class AndroidBleTransport(
                     )
                     return
                 }
-                var readOpId = 0L
-                readOpId = gattQueue.enqueue(
+                gattQueue.enqueue(
                     token = token,
                     kind = GattOpKind.READ_CHARACTERISTIC,
                     characteristicUuid = controlStatusCharUuid,
                     description = "Initial Control & Status read ($controlStatusCharUuid)",
-                    initiate = {
-                        scheduleOperationTimeout(readOpId, token)
+                    initiate = { id ->
+                        scheduleOperationTimeout(id, token)
                         runCatching { gatt.readCharacteristic(controlChar) }.getOrDefault(false)
                     },
-                    onComplete = { success, failReason ->
-                        cancelOperationTimeout(readOpId)
+                    onComplete = { id, success, failReason ->
+                        cancelOperationTimeout(id)
                         if (!success) {
                             emitLifecycleEvent(
                                 BleTransportEvent.Error(

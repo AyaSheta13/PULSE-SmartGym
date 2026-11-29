@@ -102,6 +102,7 @@ class H1PulseImuNoFakeRepTest {
         assertEquals(CalibrationPhase.CALIBRATED, repo.diagnostics.value.calibrationPhase)
         assertEquals(ImuStreamState.STREAMING, repo.diagnostics.value.streamState)
         assertTrue(repo.deviceStatus.value?.imuOk == true)
+        repo.disconnect()
     }
 
     private fun String.hexToBytes(): ByteArray =
