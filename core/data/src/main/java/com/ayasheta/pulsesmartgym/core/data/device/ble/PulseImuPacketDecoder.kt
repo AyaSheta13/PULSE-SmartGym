@@ -66,6 +66,7 @@ sealed interface DecodedPulseImuPacket {
             rawMode: Boolean,
             conservativeTransition: Boolean,
             origin: HardwareDataOrigin,
+            discontinuityBefore: Boolean = false,
         ): List<ImuSample> {
             val quality = ImuSampleQuality(
                 imuError = imuError,
@@ -97,6 +98,7 @@ sealed interface DecodedPulseImuPacket {
                     gyroZDps = s.gyroZDps,
                     quality = quality,
                     origin = origin,
+                    discontinuityBefore = discontinuityBefore && idx == 0,
                 )
             }
         }
@@ -211,6 +213,13 @@ class PulseImuPacketDecoder(
                 (buf.short.toInt() and 0xFFFF).toLong()
             } else {
                 0L
+            }
+            if (isBatch && i == 0 && dtUs != 0L) {
+                return DecodedPulseImuPacket.Malformed(
+                    reason = "Invalid first batch timestamp offset dt_us=$dtUs (expected 0)",
+                    characteristicUuid = characteristicUuid,
+                    rawHex = hex,
+                )
             }
             if (isBatch && i > 0 && dtUs <= prevDtUs) {
                 return DecodedPulseImuPacket.Malformed(

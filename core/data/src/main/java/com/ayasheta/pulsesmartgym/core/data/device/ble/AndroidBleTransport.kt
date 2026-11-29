@@ -40,41 +40,19 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Android Bluetooth Low Energy transport backed by [BluetoothLeScanner] and [BluetoothGatt].
  *
- * Uses a serialized GATT operation queue with callback-based completion and per-operation timeouts
- * so descriptor writes, characteristic reads, and command writes never overlap.
- * Contains no UI or exercise/measurement business logic.
+ * Delegates GATT serialization and strict callback matching to [GattOperationQueue], ensures
+ * lifecycle/command events are never silently dropped, and isolates stale callbacks by connection
+ * token.
  */
 class AndroidBleTransport(
     private val context: Context,
 ) : BleTransport {
-
-    private sealed class GattOperation {
-        abstract val description: String
-
-        data class SubscribeCccd(
-            val characteristic: BluetoothGattCharacteristic,
-            val cccd: BluetoothGattDescriptor,
-            val enableValue: ByteArray,
-            override val description: String,
-        ) : GattOperation()
-
-        data class ReadCharacteristic(
-            val characteristic: BluetoothGattCharacteristic,
-            override val description: String,
-        ) : GattOperation()
-
-        data class WriteCharacteristic(
-            val characteristic: BluetoothGattCharacteristic,
-            val payload: ByteArray,
-            val completion: CompletableDeferred<Boolean>? = null,
-            override val description: String,
-        ) : GattOperation()
-    }
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -100,10 +78,10 @@ class AndroidBleTransport(
     @Volatile
     private var userInitiatedDisconnect: Boolean = false
 
-    private val queueLock = Any()
-    private val operationQueue = ArrayDeque<GattOperation>()
-    private var activeOperation: GattOperation? = null
-    private var activeOperationTimeoutJob: Job? = null
+    private val gattQueue = GattOperationQueue()
+    private val timeoutJobsLock = Any()
+    private val activeTimeoutJobs = HashMap<Long, Job>()
+    private val servicesDiscoveryStarted = AtomicBoolean(false)
     private var mtuTimeoutJob: Job? = null
     private var bluetoothStateReceiverRegistered = false
 
@@ -114,7 +92,7 @@ class AndroidBleTransport(
             if (state == BluetoothAdapter.STATE_OFF || state == BluetoothAdapter.STATE_TURNING_OFF) {
                 scope.launch { stopScan() }
                 closeGattOnly()
-                _events.tryEmit(
+                emitLifecycleEvent(
                     BleTransportEvent.Error(
                         DeviceOperationError.BLUETOOTH_DISABLED,
                         "Bluetooth was turned off during BLE operation.",
@@ -177,7 +155,7 @@ class AndroidBleTransport(
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val device = result.device ?: return
-                val name = result.scanRecord?.deviceName ?: device.name
+                val name = runCatching { result.scanRecord?.deviceName ?: device.name }.getOrNull()
                 val matchesPrefix = config.deviceNamePrefixes.isEmpty() ||
                     (!name.isNullOrBlank() && config.deviceNamePrefixes.any { name.startsWith(it, ignoreCase = true) })
                 if (!matchesPrefix && config.serviceUuid == null) return
@@ -198,7 +176,7 @@ class AndroidBleTransport(
             }
 
             override fun onScanFailed(errorCode: Int) {
-                _events.tryEmit(
+                emitLifecycleEvent(
                     BleTransportEvent.Error(
                         DeviceOperationError.UNKNOWN,
                         "BLE scan failed with Android error code $errorCode",
@@ -215,8 +193,22 @@ class AndroidBleTransport(
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
-        leScanner.startScan(filters, settings, callback)
-        return DeviceOperationResult.Success
+        return try {
+            leScanner.startScan(filters, settings, callback)
+            DeviceOperationResult.Success
+        } catch (se: SecurityException) {
+            scanCallback = null
+            DeviceOperationResult.Failure(
+                error = DeviceOperationError.PERMISSION_REQUIRED,
+                message = "Bluetooth scan permission revoked: ${se.message}",
+            )
+        } catch (t: Throwable) {
+            scanCallback = null
+            DeviceOperationResult.Failure(
+                error = DeviceOperationError.UNKNOWN,
+                message = "Failed to start BLE scan: ${t.message}",
+            )
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -250,60 +242,140 @@ class AndroidBleTransport(
         }
         closeGattOnly()
         userInitiatedDisconnect = false
+        servicesDiscoveryStarted.set(false)
         val token = gattTokenCounter.incrementAndGet()
         activeGattToken = token
-        bluetoothGatt = remoteDevice.connectGatt(
-            appContext,
-            false,
-            createGattCallback(token),
-            BluetoothDevice.TRANSPORT_LE,
-        )
-        return DeviceOperationResult.Success
+        return try {
+            val gatt = remoteDevice.connectGatt(
+                appContext,
+                false,
+                createGattCallback(token),
+                BluetoothDevice.TRANSPORT_LE,
+            )
+            if (gatt == null) {
+                DeviceOperationResult.Failure(
+                    error = DeviceOperationError.HANDSHAKE_FAILED,
+                    message = "connectGatt returned null for $deviceId",
+                )
+            } else {
+                bluetoothGatt = gatt
+                DeviceOperationResult.Success
+            }
+        } catch (se: SecurityException) {
+            DeviceOperationResult.Failure(
+                error = DeviceOperationError.PERMISSION_REQUIRED,
+                message = "Bluetooth connect permission revoked: ${se.message}",
+            )
+        } catch (t: Throwable) {
+            DeviceOperationResult.Failure(
+                error = DeviceOperationError.UNKNOWN,
+                message = "Failed to initiate GATT connection: ${t.message}",
+            )
+        }
     }
 
     @SuppressLint("MissingPermission")
     override suspend fun disconnect(): DeviceOperationResult {
         userInitiatedDisconnect = true
-        bluetoothGatt?.disconnect()
+        runCatching { bluetoothGatt?.disconnect() }
         closeGattOnly()
         return DeviceOperationResult.Success
     }
 
+    @SuppressLint("MissingPermission")
     override suspend fun writeCommand(characteristicUuid: String, payload: ByteArray): Boolean {
         val check = checkAvailabilityAndPermissions()
         if (check is DeviceOperationResult.Failure) return false
         val gatt = bluetoothGatt ?: return false
+        val token = activeGattToken
         val serviceUuid = activeConfig.serviceUuid ?: return false
         val service = runCatching { gatt.getService(UUID.fromString(serviceUuid)) }.getOrNull() ?: return false
         val char = runCatching { service.getCharacteristic(UUID.fromString(characteristicUuid)) }.getOrNull() ?: return false
+        val supportsWrite =
+            (char.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0 ||
+                (char.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+        if (!supportsWrite) return false
+
+        val writeType = if ((char.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0) {
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        } else {
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        }
+
         val deferred = CompletableDeferred<Boolean>()
-        enqueueOperation(
-            GattOperation.WriteCharacteristic(
-                characteristic = char,
-                payload = payload.copyOf(),
-                completion = deferred,
-                description = "Write ${char.uuid}",
-            ),
+        val payloadCopy = payload.copyOf()
+        var opId = 0L
+        opId = gattQueue.enqueue(
+            token = token,
+            kind = GattOpKind.WRITE_CHARACTERISTIC,
+            characteristicUuid = characteristicUuid,
+            description = "Write $characteristicUuid",
+            initiate = {
+                scheduleOperationTimeout(opId, token)
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        gatt.writeCharacteristic(char, payloadCopy, writeType) ==
+                            android.bluetooth.BluetoothStatusCodes.SUCCESS
+                    } else {
+                        @Suppress("DEPRECATION")
+                        run {
+                            char.value = payloadCopy
+                            char.writeType = writeType
+                            gatt.writeCharacteristic(char)
+                        }
+                    }
+                }.getOrDefault(false)
+            },
+            onComplete = { success, failReason ->
+                cancelOperationTimeout(opId)
+                deferred.complete(success)
+                if (!success && failReason != null) {
+                    emitLifecycleEvent(
+                        BleTransportEvent.CommandWriteCompleted(
+                            characteristicUuid = characteristicUuid,
+                            payload = payloadCopy,
+                            success = false,
+                            status = -1,
+                        ),
+                    )
+                }
+            },
         )
-        return withTimeoutOrNull(activeConfig.gattOperationTimeoutMs + 500L) {
+        return withTimeoutOrNull(activeConfig.gattOperationTimeoutMs + 250L) {
             deferred.await()
         } ?: false
     }
 
+    @SuppressLint("MissingPermission")
     override suspend fun readCharacteristic(characteristicUuid: String): Boolean {
         val check = checkAvailabilityAndPermissions()
         if (check is DeviceOperationResult.Failure) return false
         val gatt = bluetoothGatt ?: return false
+        val token = activeGattToken
         val serviceUuid = activeConfig.serviceUuid ?: return false
         val service = runCatching { gatt.getService(UUID.fromString(serviceUuid)) }.getOrNull() ?: return false
         val char = runCatching { service.getCharacteristic(UUID.fromString(characteristicUuid)) }.getOrNull() ?: return false
-        enqueueOperation(
-            GattOperation.ReadCharacteristic(
-                characteristic = char,
-                description = "Read ${char.uuid}",
-            ),
+        if ((char.properties and BluetoothGattCharacteristic.PROPERTY_READ) == 0) return false
+
+        val deferred = CompletableDeferred<Boolean>()
+        var opId = 0L
+        opId = gattQueue.enqueue(
+            token = token,
+            kind = GattOpKind.READ_CHARACTERISTIC,
+            characteristicUuid = characteristicUuid,
+            description = "Read $characteristicUuid",
+            initiate = {
+                scheduleOperationTimeout(opId, token)
+                runCatching { gatt.readCharacteristic(char) }.getOrDefault(false)
+            },
+            onComplete = { success, _ ->
+                cancelOperationTimeout(opId)
+                deferred.complete(success)
+            },
         )
-        return true
+        return withTimeoutOrNull(activeConfig.gattOperationTimeoutMs + 250L) {
+            deferred.await()
+        } ?: false
     }
 
     override fun close() {
@@ -313,6 +385,18 @@ class AndroidBleTransport(
         scanCallback = null
         unregisterBluetoothStateReceiver()
         closeGattOnly()
+    }
+
+    private fun emitLifecycleEvent(event: BleTransportEvent) {
+        if (!_events.tryEmit(event)) {
+            scope.launch { _events.emit(event) }
+        }
+    }
+
+    private fun emitNotificationOrCountOverflow(event: BleTransportEvent.NotificationReceived) {
+        if (!_events.tryEmit(event)) {
+            emitLifecycleEvent(BleTransportEvent.TransportOverflow(1L))
+        }
     }
 
     private fun ensureBluetoothStateReceiverRegistered() {
@@ -339,131 +423,123 @@ class AndroidBleTransport(
     private fun closeGattOnly() {
         mtuTimeoutJob?.cancel()
         mtuTimeoutJob = null
-        clearOperationQueue()
+        servicesDiscoveryStarted.set(false)
+        synchronized(timeoutJobsLock) {
+            activeTimeoutJobs.values.forEach { it.cancel() }
+            activeTimeoutJobs.clear()
+        }
         activeGattToken = gattTokenCounter.incrementAndGet()
+        gattQueue.clearAll("GATT connection closed")
         runCatching { bluetoothGatt?.close() }
         bluetoothGatt = null
     }
 
-    private fun clearOperationQueue() {
-        activeOperationTimeoutJob?.cancel()
-        activeOperationTimeoutJob = null
-        synchronized(queueLock) {
-            (activeOperation as? GattOperation.WriteCharacteristic)?.completion?.complete(false)
-            activeOperation = null
-            while (operationQueue.isNotEmpty()) {
-                val op = operationQueue.removeFirst()
-                (op as? GattOperation.WriteCharacteristic)?.completion?.complete(false)
+    private fun scheduleOperationTimeout(operationId: Long, token: Long) {
+        val job = scope.launch {
+            delay(activeConfig.gattOperationTimeoutMs)
+            if (token == activeGattToken) {
+                gattQueue.onTimeout(operationId, token)
             }
+        }
+        synchronized(timeoutJobsLock) {
+            activeTimeoutJobs[operationId] = job
         }
     }
 
-    private fun enqueueOperation(operation: GattOperation) {
-        val shouldStart: Boolean
-        synchronized(queueLock) {
-            operationQueue.addLast(operation)
-            shouldStart = activeOperation == null
-        }
-        if (shouldStart) {
-            processNextOperation()
+    private fun cancelOperationTimeout(operationId: Long) {
+        synchronized(timeoutJobsLock) {
+            activeTimeoutJobs.remove(operationId)?.cancel()
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun processNextOperation() {
-        val op: GattOperation
-        synchronized(queueLock) {
-            if (activeOperation != null || operationQueue.isEmpty()) return
-            op = operationQueue.removeFirst()
-            activeOperation = op
-        }
-        val gatt = bluetoothGatt
-        if (gatt == null) {
-            completeActiveOperation(success = false, failMessage = "GATT disconnected before ${op.description}")
-            return
-        }
-
-        val token = activeGattToken
-        activeOperationTimeoutJob?.cancel()
-        activeOperationTimeoutJob = scope.launch {
-            delay(activeConfig.gattOperationTimeoutMs)
-            if (token == activeGattToken) {
-                completeActiveOperation(
-                    success = false,
-                    failMessage = "GATT operation timed out: ${op.description}",
-                )
-            }
-        }
-
-        val initiated = when (op) {
-            is GattOperation.SubscribeCccd -> {
-                gatt.setCharacteristicNotification(op.characteristic, true)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    gatt.writeDescriptor(op.cccd, op.enableValue) ==
-                        android.bluetooth.BluetoothStatusCodes.SUCCESS
-                } else {
-                    @Suppress("DEPRECATION")
-                    run {
-                        op.cccd.value = op.enableValue
-                        gatt.writeDescriptor(op.cccd)
-                    }
-                }
-            }
-            is GattOperation.ReadCharacteristic -> {
-                gatt.readCharacteristic(op.characteristic)
-            }
-            is GattOperation.WriteCharacteristic -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    gatt.writeCharacteristic(
-                        op.characteristic,
-                        op.payload,
-                        BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
-                    ) == android.bluetooth.BluetoothStatusCodes.SUCCESS
-                } else {
-                    @Suppress("DEPRECATION")
-                    run {
-                        op.characteristic.value = op.payload
-                        op.characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                        gatt.writeCharacteristic(op.characteristic)
-                    }
-                }
-            }
-        }
-        if (!initiated) {
-            completeActiveOperation(
-                success = false,
-                failMessage = "Failed to initiate GATT operation: ${op.description}",
+    private fun enqueueSubscription(
+        gatt: BluetoothGatt,
+        token: Long,
+        characteristic: BluetoothGattCharacteristic,
+        label: String,
+    ): Boolean {
+        val supportsNotify = (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
+        val supportsIndicate = (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
+        if (!supportsNotify && !supportsIndicate) {
+            emitLifecycleEvent(
+                BleTransportEvent.Error(
+                    DeviceOperationError.HANDSHAKE_FAILED,
+                    "Characteristic ${characteristic.uuid} does not support NOTIFY or INDICATE.",
+                ),
             )
+            return false
         }
+        val cccd = characteristic.getDescriptor(CCCD_UUID)
+        if (cccd == null) {
+            emitLifecycleEvent(
+                BleTransportEvent.Error(
+                    DeviceOperationError.HANDSHAKE_FAILED,
+                    "Missing CCCD descriptor 0x2902 on ${characteristic.uuid}.",
+                ),
+            )
+            return false
+        }
+        val enableValue = if (supportsIndicate && !supportsNotify) {
+            BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+        } else {
+            BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        }
+        val charUuid = characteristic.uuid.toString()
+        var opId = 0L
+        opId = gattQueue.enqueue(
+            token = token,
+            kind = GattOpKind.SUBSCRIBE_CCCD,
+            characteristicUuid = charUuid,
+            descriptorUuid = CCCD_UUID.toString(),
+            description = "Subscribe $label ($charUuid)",
+            initiate = {
+                scheduleOperationTimeout(opId, token)
+                val notifEnabled = runCatching { gatt.setCharacteristicNotification(characteristic, true) }.getOrDefault(false)
+                if (!notifEnabled) {
+                    false
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    runCatching {
+                        gatt.writeDescriptor(cccd, enableValue) ==
+                            android.bluetooth.BluetoothStatusCodes.SUCCESS
+                    }.getOrDefault(false)
+                } else {
+                    @Suppress("DEPRECATION")
+                    runCatching {
+                        cccd.value = enableValue
+                        gatt.writeDescriptor(cccd)
+                    }.getOrDefault(false)
+                }
+            },
+            onComplete = { success, failReason ->
+                cancelOperationTimeout(opId)
+                if (!success) {
+                    emitLifecycleEvent(
+                        BleTransportEvent.Error(
+                            DeviceOperationError.HANDSHAKE_FAILED,
+                            failReason ?: "Subscription failed for $charUuid",
+                        ),
+                    )
+                }
+            },
+        )
+        return true
     }
 
-    private fun completeActiveOperation(
-        success: Boolean,
-        failMessage: String? = null,
-    ) {
-        activeOperationTimeoutJob?.cancel()
-        activeOperationTimeoutJob = null
-        val completed: GattOperation?
-        synchronized(queueLock) {
-            completed = activeOperation
-            activeOperation = null
-        }
-        if (completed is GattOperation.WriteCharacteristic) {
-            completed.completion?.complete(success)
-        }
-        if (!success && failMessage != null) {
-            if (completed is GattOperation.SubscribeCccd) {
-                _events.tryEmit(
+    @SuppressLint("MissingPermission")
+    private fun startServiceDiscoveryOnce(gatt: BluetoothGatt, token: Long) {
+        if (token != activeGattToken) return
+        if (servicesDiscoveryStarted.compareAndSet(false, true)) {
+            val started = runCatching { gatt.discoverServices() }.getOrDefault(false)
+            if (!started) {
+                emitLifecycleEvent(
                     BleTransportEvent.Error(
                         DeviceOperationError.HANDSHAKE_FAILED,
-                        failMessage,
+                        "Failed to start GATT service discovery.",
                     ),
                 )
-                clearOperationQueue()
-                return
             }
         }
-        processNextOperation()
     }
 
     private fun createGattCallback(token: Long): BluetoothGattCallback = object : BluetoothGattCallback() {
@@ -474,25 +550,26 @@ class AndroidBleTransport(
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             if (!isCurrentGatt(gatt)) return
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
-                _events.tryEmit(BleTransportEvent.GattConnected(gatt.device.address, gatt.device.name))
+                val devName = runCatching { gatt.device.name }.getOrNull()
+                emitLifecycleEvent(BleTransportEvent.GattConnected(gatt.device.address, devName))
                 val mtuRequested = runCatching { gatt.requestMtu(activeConfig.requestedMtu) }.getOrDefault(false)
                 if (!mtuRequested) {
-                    _events.tryEmit(BleTransportEvent.MtuNegotiated(mtu = DEFAULT_ATT_MTU, maxPayloadBytes = DEFAULT_ATT_MTU - 3))
-                    gatt.discoverServices()
+                    emitLifecycleEvent(BleTransportEvent.MtuNegotiated(mtu = DEFAULT_ATT_MTU, maxPayloadBytes = DEFAULT_ATT_MTU - 3))
+                    startServiceDiscoveryOnce(gatt, token)
                 } else {
                     mtuTimeoutJob?.cancel()
                     mtuTimeoutJob = scope.launch {
                         delay(activeConfig.gattOperationTimeoutMs)
-                        if (isCurrentGatt(gatt)) {
-                            _events.tryEmit(BleTransportEvent.MtuNegotiated(mtu = DEFAULT_ATT_MTU, maxPayloadBytes = DEFAULT_ATT_MTU - 3))
-                            gatt.discoverServices()
+                        if (isCurrentGatt(gatt) && !servicesDiscoveryStarted.get()) {
+                            emitLifecycleEvent(BleTransportEvent.MtuNegotiated(mtu = DEFAULT_ATT_MTU, maxPayloadBytes = DEFAULT_ATT_MTU - 3))
+                            startServiceDiscoveryOnce(gatt, token)
                         }
                     }
                 }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 val unexpected = !userInitiatedDisconnect
                 closeGattOnly()
-                _events.tryEmit(BleTransportEvent.Disconnected(status = status, unexpected = unexpected))
+                emitLifecycleEvent(BleTransportEvent.Disconnected(status = status, unexpected = unexpected))
             }
         }
 
@@ -501,16 +578,17 @@ class AndroidBleTransport(
             if (!isCurrentGatt(gatt)) return
             mtuTimeoutJob?.cancel()
             mtuTimeoutJob = null
+            if (servicesDiscoveryStarted.get()) return
             val effectiveMtu = if (status == BluetoothGatt.GATT_SUCCESS && mtu >= DEFAULT_ATT_MTU) mtu else DEFAULT_ATT_MTU
-            _events.tryEmit(BleTransportEvent.MtuNegotiated(mtu = effectiveMtu, maxPayloadBytes = effectiveMtu - 3))
-            gatt.discoverServices()
+            emitLifecycleEvent(BleTransportEvent.MtuNegotiated(mtu = effectiveMtu, maxPayloadBytes = effectiveMtu - 3))
+            startServiceDiscoveryOnce(gatt, token)
         }
 
         @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             if (!isCurrentGatt(gatt)) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                _events.tryEmit(
+                emitLifecycleEvent(
                     BleTransportEvent.Error(
                         DeviceOperationError.HANDSHAKE_FAILED,
                         "GATT service discovery failed (status=$status)",
@@ -519,13 +597,13 @@ class AndroidBleTransport(
                 return
             }
             val discoveredUuids = gatt.services.map { it.uuid.toString() }
-            _events.tryEmit(BleTransportEvent.ServicesDiscovered(discoveredUuids))
+            emitLifecycleEvent(BleTransportEvent.ServicesDiscovered(discoveredUuids))
 
             val targetServiceUuid = activeConfig.serviceUuid
             val imuDataCharUuid = activeConfig.telemetryCharacteristicUuid
             val controlStatusCharUuid = activeConfig.commandCharacteristicUuid
             if (targetServiceUuid.isNullOrBlank() || imuDataCharUuid.isNullOrBlank()) {
-                _events.tryEmit(
+                emitLifecycleEvent(
                     BleTransportEvent.Error(
                         DeviceOperationError.PROTOCOL_NOT_CONFIGURED,
                         "Service/characteristic UUIDs are not configured.",
@@ -535,7 +613,7 @@ class AndroidBleTransport(
             }
             val service = runCatching { gatt.getService(UUID.fromString(targetServiceUuid)) }.getOrNull()
             if (service == null) {
-                _events.tryEmit(
+                emitLifecycleEvent(
                     BleTransportEvent.Error(
                         DeviceOperationError.HANDSHAKE_FAILED,
                         "Required PULSE service $targetServiceUuid not found on device.",
@@ -546,7 +624,7 @@ class AndroidBleTransport(
 
             if (activeConfig.protocolFamily == BleProtocolFamily.PULSE_IMU_V1) {
                 if (controlStatusCharUuid.isNullOrBlank()) {
-                    _events.tryEmit(
+                    emitLifecycleEvent(
                         BleTransportEvent.Error(
                             DeviceOperationError.PROTOCOL_NOT_CONFIGURED,
                             "Control & Status characteristic UUID is not configured.",
@@ -557,7 +635,7 @@ class AndroidBleTransport(
                 val controlChar = runCatching { service.getCharacteristic(UUID.fromString(controlStatusCharUuid)) }.getOrNull()
                 val imuChar = runCatching { service.getCharacteristic(UUID.fromString(imuDataCharUuid)) }.getOrNull()
                 if (controlChar == null || imuChar == null) {
-                    _events.tryEmit(
+                    emitLifecycleEvent(
                         BleTransportEvent.Error(
                             DeviceOperationError.HANDSHAKE_FAILED,
                             "Missing required PULSE characteristics (control=$controlStatusCharUuid, imu=$imuDataCharUuid).",
@@ -565,43 +643,45 @@ class AndroidBleTransport(
                     )
                     return
                 }
-                val controlCccd = controlChar.getDescriptor(CCCD_UUID)
-                val imuCccd = imuChar.getDescriptor(CCCD_UUID)
-                if (controlCccd == null || imuCccd == null) {
-                    _events.tryEmit(
+                if (!enqueueSubscription(gatt, token, controlChar, "Control & Status")) return
+                if (!enqueueSubscription(gatt, token, imuChar, "IMU Data")) return
+
+                // Initial status read queued strictly after both CCCD subscriptions
+                if ((controlChar.properties and BluetoothGattCharacteristic.PROPERTY_READ) == 0) {
+                    emitLifecycleEvent(
                         BleTransportEvent.Error(
                             DeviceOperationError.HANDSHAKE_FAILED,
-                            "Missing CCCD descriptor 0x2902 on PULSE characteristics.",
+                            "Control & Status characteristic $controlStatusCharUuid is not readable.",
                         ),
                     )
                     return
                 }
-                enqueueOperation(
-                    GattOperation.SubscribeCccd(
-                        characteristic = controlChar,
-                        cccd = controlCccd,
-                        enableValue = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE,
-                        description = "Subscribe Control & Status ($controlStatusCharUuid)",
-                    ),
-                )
-                enqueueOperation(
-                    GattOperation.SubscribeCccd(
-                        characteristic = imuChar,
-                        cccd = imuCccd,
-                        enableValue = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE,
-                        description = "Subscribe IMU Data ($imuDataCharUuid)",
-                    ),
-                )
-                enqueueOperation(
-                    GattOperation.ReadCharacteristic(
-                        characteristic = controlChar,
-                        description = "Initial Control & Status read ($controlStatusCharUuid)",
-                    ),
+                var readOpId = 0L
+                readOpId = gattQueue.enqueue(
+                    token = token,
+                    kind = GattOpKind.READ_CHARACTERISTIC,
+                    characteristicUuid = controlStatusCharUuid,
+                    description = "Initial Control & Status read ($controlStatusCharUuid)",
+                    initiate = {
+                        scheduleOperationTimeout(readOpId, token)
+                        runCatching { gatt.readCharacteristic(controlChar) }.getOrDefault(false)
+                    },
+                    onComplete = { success, failReason ->
+                        cancelOperationTimeout(readOpId)
+                        if (!success) {
+                            emitLifecycleEvent(
+                                BleTransportEvent.Error(
+                                    DeviceOperationError.HANDSHAKE_FAILED,
+                                    failReason ?: "Initial status read failed",
+                                ),
+                            )
+                        }
+                    },
                 )
             } else {
                 val characteristic = runCatching { service.getCharacteristic(UUID.fromString(imuDataCharUuid)) }.getOrNull()
                 if (characteristic == null) {
-                    _events.tryEmit(
+                    emitLifecycleEvent(
                         BleTransportEvent.Error(
                             DeviceOperationError.HANDSHAKE_FAILED,
                             "Expected telemetry characteristic $imuDataCharUuid not found on device.",
@@ -609,24 +689,7 @@ class AndroidBleTransport(
                     )
                     return
                 }
-                val cccd = characteristic.getDescriptor(CCCD_UUID)
-                if (cccd != null) {
-                    enqueueOperation(
-                        GattOperation.SubscribeCccd(
-                            characteristic = characteristic,
-                            cccd = cccd,
-                            enableValue = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE,
-                            description = "Subscribe $imuDataCharUuid",
-                        ),
-                    )
-                } else {
-                    _events.tryEmit(
-                        BleTransportEvent.Error(
-                            DeviceOperationError.HANDSHAKE_FAILED,
-                            "Missing CCCD descriptor 0x2902 on $imuDataCharUuid.",
-                        ),
-                    )
-                }
+                enqueueSubscription(gatt, token, characteristic, "Telemetry")
             }
         }
 
@@ -636,18 +699,17 @@ class AndroidBleTransport(
             status: Int,
         ) {
             if (!isCurrentGatt(gatt)) return
-            if (descriptor.uuid == CCCD_UUID) {
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    _events.tryEmit(
-                        BleTransportEvent.NotificationsSubscribed(descriptor.characteristic.uuid.toString()),
-                    )
-                    completeActiveOperation(success = true)
-                } else {
-                    completeActiveOperation(
-                        success = false,
-                        failMessage = "Failed to subscribe to ${descriptor.characteristic.uuid} (status=$status)",
-                    )
-                }
+            val charUuid = descriptor.characteristic.uuid.toString()
+            val descUuid = descriptor.uuid.toString()
+            val res = gattQueue.onDescriptorWrite(
+                token = token,
+                characteristicUuid = charUuid,
+                descriptorUuid = descUuid,
+                gattStatus = status,
+                successStatus = BluetoothGatt.GATT_SUCCESS,
+            )
+            if (res.status == CallbackMatchStatus.MATCHED_SUCCESS) {
+                emitLifecycleEvent(BleTransportEvent.NotificationsSubscribed(charUuid))
             }
         }
 
@@ -658,18 +720,19 @@ class AndroidBleTransport(
             status: Int,
         ) {
             if (!isCurrentGatt(gatt)) return
-            if (status == BluetoothGatt.GATT_SUCCESS) {
-                _events.tryEmit(
+            val charUuid = characteristic.uuid.toString()
+            val res = gattQueue.onCharacteristicRead(
+                token = token,
+                characteristicUuid = charUuid,
+                gattStatus = status,
+                successStatus = BluetoothGatt.GATT_SUCCESS,
+            )
+            if (res.status == CallbackMatchStatus.MATCHED_SUCCESS) {
+                emitLifecycleEvent(
                     BleTransportEvent.CharacteristicRead(
-                        characteristicUuid = characteristic.uuid.toString(),
+                        characteristicUuid = charUuid,
                         payload = value.copyOf(),
                     ),
-                )
-                completeActiveOperation(success = true)
-            } else {
-                completeActiveOperation(
-                    success = false,
-                    failMessage = "Characteristic read failed for ${characteristic.uuid} (status=$status)",
                 )
             }
         }
@@ -682,20 +745,21 @@ class AndroidBleTransport(
         ) {
             if (!isCurrentGatt(gatt)) return
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    @Suppress("DEPRECATION")
-                    val bytes = characteristic.value?.copyOf() ?: ByteArray(0)
-                    _events.tryEmit(
+                @Suppress("DEPRECATION")
+                val bytes = characteristic.value?.copyOf() ?: ByteArray(0)
+                val charUuid = characteristic.uuid.toString()
+                val res = gattQueue.onCharacteristicRead(
+                    token = token,
+                    characteristicUuid = charUuid,
+                    gattStatus = status,
+                    successStatus = BluetoothGatt.GATT_SUCCESS,
+                )
+                if (res.status == CallbackMatchStatus.MATCHED_SUCCESS) {
+                    emitLifecycleEvent(
                         BleTransportEvent.CharacteristicRead(
-                            characteristicUuid = characteristic.uuid.toString(),
+                            characteristicUuid = charUuid,
                             payload = bytes,
                         ),
-                    )
-                    completeActiveOperation(success = true)
-                } else {
-                    completeActiveOperation(
-                        success = false,
-                        failMessage = "Characteristic read failed for ${characteristic.uuid} (status=$status)",
                     )
                 }
             }
@@ -707,20 +771,23 @@ class AndroidBleTransport(
             status: Int,
         ) {
             if (!isCurrentGatt(gatt)) return
-            val op = synchronized(queueLock) { activeOperation } as? GattOperation.WriteCharacteristic
-            val ok = status == BluetoothGatt.GATT_SUCCESS
-            _events.tryEmit(
-                BleTransportEvent.CommandWriteCompleted(
-                    characteristicUuid = characteristic.uuid.toString(),
-                    payload = op?.payload ?: ByteArray(0),
-                    success = ok,
-                    status = status,
-                ),
+            val charUuid = characteristic.uuid.toString()
+            val res = gattQueue.onCharacteristicWrite(
+                token = token,
+                characteristicUuid = charUuid,
+                gattStatus = status,
+                successStatus = BluetoothGatt.GATT_SUCCESS,
             )
-            completeActiveOperation(
-                success = ok,
-                failMessage = if (ok) null else "Command write failed (status=$status)",
-            )
+            if (res.status == CallbackMatchStatus.MATCHED_SUCCESS || res.status == CallbackMatchStatus.MATCHED_FAILURE) {
+                emitLifecycleEvent(
+                    BleTransportEvent.CommandWriteCompleted(
+                        characteristicUuid = charUuid,
+                        payload = ByteArray(0),
+                        success = res.status == CallbackMatchStatus.MATCHED_SUCCESS,
+                        status = status,
+                    ),
+                )
+            }
         }
 
         override fun onCharacteristicChanged(
@@ -729,7 +796,7 @@ class AndroidBleTransport(
             value: ByteArray,
         ) {
             if (!isCurrentGatt(gatt)) return
-            _events.tryEmit(
+            emitNotificationOrCountOverflow(
                 BleTransportEvent.NotificationReceived(
                     characteristicUuid = characteristic.uuid.toString(),
                     payload = value.copyOf(),
@@ -746,7 +813,7 @@ class AndroidBleTransport(
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                 @Suppress("DEPRECATION")
                 val bytes = characteristic.value?.copyOf() ?: return
-                _events.tryEmit(
+                emitNotificationOrCountOverflow(
                     BleTransportEvent.NotificationReceived(
                         characteristicUuid = characteristic.uuid.toString(),
                         payload = bytes,

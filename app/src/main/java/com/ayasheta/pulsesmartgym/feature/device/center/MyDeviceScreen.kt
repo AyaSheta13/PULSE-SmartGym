@@ -261,12 +261,27 @@ fun MyDeviceScreenContent(
                     }
                     StatusRow(
                         "Tracking Mode",
-                        if (link.isSimulated) "Simulated Auto-Tracking Ready" else "Auto-Tracking Ready",
+                        when {
+                            link.isSimulated -> "Simulated Auto-Tracking Ready"
+                            link.capabilities.automaticRepEvents -> "Auto-Tracking Ready"
+                            else -> "Raw IMU Telemetry Only (Auto-Tracking Disabled in H2)"
+                        },
                     )
+                    if (!link.isSimulated && !link.capabilities.automaticRepEvents) {
+                        StatusRow(
+                            "Gyro Calibration",
+                            if (link.isCalibrated) "Stationary Gyro Calibrated" else "Uncalibrated (Calibrate in Diagnostics)",
+                            valueColor = if (link.isCalibrated) Color(0xFF0A8F63) else Color(0xFFD97706),
+                        )
+                    }
                 }
 
                 PulsePrimaryButton(
-                    caption = "Start Workout with Auto-Tracking",
+                    caption = if (link.isSimulated || link.capabilities.automaticRepEvents) {
+                        "Start Workout with Auto-Tracking"
+                    } else {
+                        "Start Manual Workout"
+                    },
                     onClick = onStartWorkoutWithAutoTracking,
                     modifier = Modifier
                         .fillMaxWidth()

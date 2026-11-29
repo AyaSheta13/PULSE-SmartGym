@@ -13,9 +13,14 @@ import com.ayasheta.pulsesmartgym.core.data.device.ble.BleProtocolConfig
 import com.ayasheta.pulsesmartgym.core.data.device.ble.BleTransport
 import com.ayasheta.pulsesmartgym.core.data.device.ble.BleTransportEvent
 import com.ayasheta.pulsesmartgym.core.designsystem.theme.PulseTheme
+import com.ayasheta.pulsesmartgym.core.model.device.DeviceCapabilities
+import com.ayasheta.pulsesmartgym.core.model.device.DeviceConnectionState
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceDescriptor
+import com.ayasheta.pulsesmartgym.core.model.device.DeviceLinkState
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceOperationResult
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceProviderType
+import com.ayasheta.pulsesmartgym.feature.device.DeviceUiState
+import com.ayasheta.pulsesmartgym.feature.device.center.MyDeviceScreenContent
 import com.ayasheta.pulsesmartgym.feature.device.diagnostics.HardwareDiagnosticsScreen
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -103,6 +108,43 @@ class H1PulseImuDiagnosticsUiTest {
         composeRule.onNodeWithTag("diag_calibration_phase").assertTextContains("CALIBRATED")
         composeRule.onNodeWithTag("diag_stream_state").assertTextContains("STREAMING")
         composeRule.onNodeWithTag("diag_detected_reps").assertTextContains("0")
+    }
+
+    @Test
+    fun myDeviceScreen_realPulseImuDoesNotClaimAutoTrackingReady() {
+        composeRule.setContent {
+            PulseTheme {
+                MyDeviceScreenContent(
+                    uiState = DeviceUiState(
+                        activeProviderType = DeviceProviderType.REAL_BLE,
+                        linkState = DeviceLinkState(
+                            phase = DeviceConnectionState.CONNECTED,
+                            providerType = DeviceProviderType.REAL_BLE,
+                            isTelemetrySimulated = false,
+                            isCalibrated = false,
+                            selectedDevice = DeviceDescriptor(
+                                id = "AA:BB:CC:DD:EE:01",
+                                name = "PULSE-IMU-01",
+                                profileLabel = "BLE GATT",
+                                signalLabel = "-50 dBm",
+                                providerType = DeviceProviderType.REAL_BLE,
+                                isSimulated = false,
+                                capabilities = DeviceCapabilities(automaticRepEvents = false),
+                            ),
+                            capabilities = DeviceCapabilities(automaticRepEvents = false),
+                        ),
+                    ),
+                    onBackClick = {},
+                    onSelectProvider = {},
+                    onSearchAndConnectClick = {},
+                    onEnterDemoSimulationClick = {},
+                    onStartWorkoutWithAutoTracking = {},
+                    onDisconnectClick = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("Raw IMU Telemetry Only (Auto-Tracking Disabled in H2)").assertIsDisplayed()
+        composeRule.onNodeWithText("Start Manual Workout").assertIsDisplayed()
     }
 
     private fun String.hexToBytes(): ByteArray =

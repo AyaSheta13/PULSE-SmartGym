@@ -43,11 +43,20 @@ enum class ImuStreamState {
     SCANNING,
     CONNECTING,
     SUBSCRIBED,
+    INITIAL_STATUS_PENDING,
     STREAMING,
+    STALLED,
     PAUSED,
     CALIBRATING,
     FAULT,
 }
+
+data class ImuDiscontinuityEvent(
+    val connectionGeneration: Long,
+    val streamEpoch: Long,
+    val reason: String,
+    val missingPackets: Long = 0L,
+)
 
 data class ImuSampleQuality(
     val imuError: Boolean,
@@ -92,6 +101,7 @@ data class ImuSample(
     val gyroZDps: Double,
     val quality: ImuSampleQuality,
     val origin: HardwareDataOrigin,
+    val discontinuityBefore: Boolean = false,
 )
 
 /**

@@ -3,6 +3,15 @@ package com.ayasheta.pulsesmartgym.feature.device.diagnostics
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import androidx.core.content.FileProvider
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -81,6 +90,22 @@ fun HardwareDiagnosticsScreen(
                 deviceRepository.sendCommand(cmd)
             }
         },
+        onStartCapture = {
+            copiedFeedback = false
+            realBleDeviceDataSource.startCapture("pulse_h2")
+        },
+        onStopCapture = {
+            copiedFeedback = false
+            scope.launch {
+                realBleDeviceDataSource.stopCapture()
+            }
+        },
+        onExportCapture = {
+            val dirPath = diagnostics.lastCaptureDirPath
+            if (!dirPath.isNullOrBlank()) {
+                exportCaptureDirectory(context, File(dirPath))
+            }
+        },
         onReplaySampleImu = {
             val payload = encodeSamplePulseImuSinglePacket(sequenceNumber = replaySeq++)
             realBleDeviceDataSource.replayRawPayloadForDiagnostics(
@@ -116,6 +141,9 @@ fun HardwareDiagnosticsContent(
     copiedFeedback: Boolean,
     onBackClick: () -> Unit,
     onSendCommand: (PulseImuCommand) -> Unit = {},
+    onStartCapture: () -> Unit = {},
+    onStopCapture: () -> Unit = {},
+    onExportCapture: () -> Unit = {},
     onReplaySampleImu: () -> Unit,
     onReplayMalformedPacket: () -> Unit,
     onResetCounters: () -> Unit,
@@ -221,6 +249,10 @@ fun HardwareDiagnosticsContent(
                     "Ctrl=${if (diagnostics.controlStatusSubscribed) "OK" else "No"} | IMU=${if (diagnostics.imuDataSubscribed) "OK" else "No"}",
                 )
                 DiagRow(
+                    "Status / IMU Health",
+                    "Init=${diagnostics.initialStatusValidated} | Healthy=${diagnostics.imuHealthy}",
+                )
+                DiagRow(
                     "MTU (Req / Neg)",
                     "${diagnostics.requestedMtu ?: "—"} / ${diagnostics.negotiatedMtu ?: "—"}",
                     tag = "diag_mtu",
@@ -314,12 +346,20 @@ fun HardwareDiagnosticsContent(
             DiagCard(title = "Stream Integrity & Counters") {
                 DiagRow("Incoming Notifications", diagnostics.incomingPacketCount.toString(), tag = "diag_incoming_packets")
                 DiagRow("Decoded Samples", diagnostics.decodedSampleCount.toString(), tag = "diag_decoded_samples")
+                DiagRow("Accepted Samples", diagnostics.acceptedSampleCount.toString(), tag = "diag_accepted_samples")
+                DiagRow("Rejected Packets", diagnostics.rejectedPacketCount.toString(), tag = "diag_rejected_packets")
                 DiagRow("Invalid Packets", diagnostics.invalidPacketCount.toString(), tag = "diag_invalid_packets")
                 DiagRow("Duplicate Packets", diagnostics.duplicatePacketCount.toString(), tag = "diag_duplicate_packets")
                 DiagRow("Out-of-Order Packets", diagnostics.outOfOrderPacketCount.toString())
+                DiagRow("Invalid Timestamps", diagnostics.invalidTimestampPacketCount.toString())
                 DiagRow("Observed Packet Gaps", diagnostics.droppedPacketCount.toString(), tag = "diag_packet_gaps")
                 DiagRow("Firmware Notify Drops", diagnostics.firmwareDroppedPackets.toString())
                 DiagRow("Android Queue Overflow", diagnostics.androidQueueOverflowCount.toString())
+                DiagRow("Consumer Stream Drops", diagnostics.imuSampleConsumerDroppedCount.toString())
+                DiagRow(
+                    "Interval Mean / P99 (ms)",
+                    "${diagnostics.meanSampleIntervalMs?.let { "%.2f".format(it) } ?: "—"} / ${diagnostics.p99SampleIntervalMs?.let { "%.2f".format(it) } ?: "—"}",
+                )
                 DiagRow("Detected Reps (Legacy)", diagnostics.detectedRepCount.toString(), tag = "diag_detected_reps")
                 DiagRow("Last Timestamp (ms)", diagnostics.lastReceivedTimestampMs?.toString() ?: "—")
             }
@@ -413,10 +453,44 @@ fun HardwareDiagnosticsContent(
                 )
             }
 
+            DiagCard(title = "H2 Physical Raw Data Capture") {
+                DiagRow("Capture State", if (diagnostics.isCapturing) "RECORDING" else "Idle", tag = "diag_capture_state")
+                DiagRow("Elapsed", "${diagnostics.captureElapsedMs / 1000.0} s")
+                DiagRow("Captured Packets / Samples", "${diagnostics.capturedPacketCount} / ${diagnostics.capturedSampleCount}")
+                DiagRow("Write Errors / Overflows", "${diagnostics.captureErrorCount} / ${diagnostics.captureOverflowCount}")
+                if (!diagnostics.lastCaptureDirPath.isNullOrBlank()) {
+                    DiagRow("Capture Dir", File(diagnostics.lastCaptureDirPath!!).name)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SecondaryActionButton(
+                        label = "Start Capture",
+                        enabled = !diagnostics.isCapturing,
+                        onClick = onStartCapture,
+                        modifier = Modifier.weight(1f).testTag("button_capture_start"),
+                    )
+                    SecondaryActionButton(
+                        label = "Stop Capture",
+                        enabled = diagnostics.isCapturing,
+                        onClick = onStopCapture,
+                        modifier = Modifier.weight(1f).testTag("button_capture_stop"),
+                    )
+                }
+                SecondaryActionButton(
+                    label = "Export Capture (.zip)",
+                    enabled = !diagnostics.isCapturing && !diagnostics.lastCaptureDirPath.isNullOrBlank(),
+                    onClick = onExportCapture,
+                    modifier = Modifier.fillMaxWidth().testTag("button_capture_export"),
+                )
+            }
+
             DiagCard(title = "Developer Replay Tools (Isolated from Genuine Data)") {
+                val replayEnabled = !isConnected && !diagnostics.isCapturing
                 PulsePrimaryButton(
-                    caption = "Replay PULSE-IMU-01 Sample Packet",
-                    onClick = onReplaySampleImu,
+                    caption = if (replayEnabled) "Replay PULSE-IMU-01 Sample Packet" else "Replay Disabled During Physical Session",
+                    onClick = { if (replayEnabled) onReplaySampleImu() },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("button_diag_replay_valid"),
@@ -428,6 +502,7 @@ fun HardwareDiagnosticsContent(
                 ) {
                     SecondaryActionButton(
                         label = "Inject Malformed",
+                        enabled = replayEnabled,
                         onClick = onReplayMalformedPacket,
                         modifier = Modifier
                             .weight(1f)
@@ -610,4 +685,32 @@ fun formatDiagnosticsReport(d: HardwareDiagnosticsSnapshot): String = buildStrin
     appendLine("lastRawSensorSummary=${d.lastRawSensorSummary}")
     appendLine("lastDecodedValuesSummary=${d.lastDecodedValuesSummary}")
     appendLine("lastError=${d.lastError}")
+    appendLine("acceptedSampleCount=${d.acceptedSampleCount}")
+    appendLine("rejectedPacketCount=${d.rejectedPacketCount}")
+    appendLine("meanSampleIntervalMs=${d.meanSampleIntervalMs}")
+    appendLine("p99SampleIntervalMs=${d.p99SampleIntervalMs}")
+}
+
+private fun exportCaptureDirectory(context: Context, captureDir: File) {
+    if (!captureDir.exists() || !captureDir.isDirectory) return
+    val exportDir = File(context.cacheDir, "capture_exports").apply { mkdirs() }
+    val zipFile = File(exportDir, "${captureDir.name}.zip")
+    ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
+        captureDir.listFiles()?.forEach { file ->
+            if (file.isFile) {
+                BufferedInputStream(FileInputStream(file)).use { bis ->
+                    zos.putNextEntry(ZipEntry(file.name))
+                    bis.copyTo(zos)
+                    zos.closeEntry()
+                }
+            }
+        }
+    }
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", zipFile)
+    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "application/zip"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(shareIntent, "Export PULSE H2 Capture"))
 }

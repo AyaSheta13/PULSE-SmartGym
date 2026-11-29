@@ -28,6 +28,7 @@ sealed interface BleTransportEvent {
         val status: Int,
     ) : BleTransportEvent
     data class Disconnected(val status: Int, val unexpected: Boolean) : BleTransportEvent
+    data class TransportOverflow(val droppedNotifications: Long) : BleTransportEvent
     data class Error(
         val error: DeviceOperationError,
         val message: String,

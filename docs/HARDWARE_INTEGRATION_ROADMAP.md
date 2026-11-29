@@ -311,13 +311,24 @@ ML exercise recognition, automated form scoring, fatigue scoring, distance senso
 
 ### Status reporting template (update after every gate)
 
-> **Execution Note:** H1 software implementation proceeds against the audited firmware source (`pulse_esp32_ble.ino`, SHA-256 `35876106eb3ff429156c740583faea57a6c0cbf019d59bcc01723ee46818ba24`) while physical H0 nRF Connect evidence is collected by the hardware team. Physical H0 & H2 acceptance remain pending until tested on a real Android phone + physical `PULSE-IMU-01` pod.
+> **Revised Execution Order (Physical Hardware Unavailable to Android Team):**  
+> Because the physical ESP32 `PULSE-IMU-01` device is currently with the hardware team, software implementation proceeds in full before physical handoff:  
+> 1. H0 — Firmware & Hardware Software Audit (**Software Complete**, Physical Deferred)  
+> 2. H1 — Real BLE Protocol Implementation (**Software Complete**)  
+> 3. H2 — BLE Corrective Hardening & Testing Infrastructure (**Software Complete — Ready for H3 — Physical Validation Deferred**)  
+> 4. H3 — Motion Processing & Measurement Algorithm Integration  
+> 5. H4 — Exercise Profiles & Calibration Workflows  
+> 6. H5 — Workout UI, Live Performance, Persistence & Analytics Integration  
+> 7. H7 — Full Application Regression, Stabilization & APK Preparation  
+> 8. H8-A — Main Branch Synchronization & Hardware Team Handoff  
+> 9. Deferred Physical H0/H2 Checks & H6 — Real Hardware Communication & Accuracy Validation  
+> 10. H8-B — Physical Feedback Fixes & Final Validated Release
 
 | Gate | Status | Evidence | Blocker / next action |
 |---|---|---|---|
-| H0 Firmware identity + nRF proof | **Software Audit Complete — Physical Pending** | `docs/H0_FIRMWARE_AUDIT.md`, `docs/H0_VALIDATION_REPORT.md` | Run physical nRF Connect checks 1–18 on real `PULSE-IMU-01` pod |
-| H1 Android actual protocol | **Software Implementation Complete (Pending H2 Physical Test)** | `docs/H1_IMPLEMENTATION_REPORT.md`, `docs/H1_BLE_PROTOCOL_TEST_REPORT.md` | Install H1 debug APK on real phone for H2 |
-| H2 Real phone raw data | Pending | — | Install debug APK, capture |
+| H0 Firmware identity + nRF proof | **Software Audit Complete — Physical Deferred** | `docs/H0_FIRMWARE_AUDIT.md`, `docs/H0_VALIDATION_REPORT.md` | Deferred to hardware team handoff (`docs/H2_EXECUTION_CHECKLIST.md`) |
+| H1 Android actual protocol | **Software Complete (Hardened in H2)** | `docs/H1_IMPLEMENTATION_REPORT.md`, `docs/H1_CORRECTIVE_PATCH_REPORT.md` | Proceed to H3 after review |
+| H2 Real phone raw data | **Software Complete — Physical Deferred** | `docs/H2_STREAM_PERFORMANCE_REPORT.md`, `docs/H2_PHYSICAL_VALIDATION_REPORT.md` | Physical Gates B/C/D deferred to hardware team handoff |
 | H3 Algorithm parity | Pending | — | Streaming implementation |
 | H4 Profiles/calibration | Pending | — | Validate supported placements |
 | H5 UI/persistence | Pending | — | Wire real events and chart |

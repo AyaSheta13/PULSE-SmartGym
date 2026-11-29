@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -247,16 +248,16 @@ class P11RawBlePipelineUiTest {
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("button_diag_replay_valid").performClick()
+        composeRule.onNodeWithTag("button_diag_replay_valid").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("RAW REPLAY (DEV)").assertIsDisplayed()
         assertEquals(DeviceConnectionState.DISCONNECTED, deviceRepo.linkState.value.phase)
-        composeRule.onNodeWithTag("button_diag_replay_malformed").performClick()
+        composeRule.onNodeWithTag("button_diag_replay_malformed").performScrollTo().performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("diag_incoming_packets").assertIsDisplayed()
-        composeRule.onNodeWithTag("diag_invalid_packets").assertIsDisplayed()
-        composeRule.onNodeWithTag("diag_last_error").assertIsDisplayed()
+        composeRule.onNodeWithTag("diag_incoming_packets").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("diag_invalid_packets").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("diag_last_error").performScrollTo().assertIsDisplayed()
 
         val bitmap = composeRule.onRoot().captureToImage().asAndroidBitmap()
         val dir = File(context.filesDir, "visual_qa").apply { mkdirs() }

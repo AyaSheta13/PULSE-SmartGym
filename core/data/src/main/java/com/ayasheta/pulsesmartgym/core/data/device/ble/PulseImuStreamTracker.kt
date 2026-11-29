@@ -2,17 +2,21 @@ package com.ayasheta.pulsesmartgym.core.data.device.ble
 
 /**
  * Tracks 16-bit sequence numbers, 32-bit microsecond timestamp unwrapping (including intra-batch
- * rollover), duplicates, out-of-order packets, packet gaps, RST resets, firmware reboots, and
- * connection generations for `PULSE-IMU-01`.
+ * rollover and cross-packet monotonicity), duplicates, out-of-order packets, packet gaps,
+ * confirmed RST resets, firmware reboots, and connection generations for `PULSE-IMU-01`.
  */
 class PulseImuStreamTracker {
 
     data class PacketTrackingResult(
         val connectionGeneration: Long,
         val streamEpoch: Long,
+        val accepted: Boolean,
         val isDuplicate: Boolean,
         val isOutOfOrder: Boolean,
+        val isInvalidTimestamp: Boolean,
+        val rejectionReason: String? = null,
         val missingPacketGap: Long,
+        val discontinuityBefore: Boolean,
         val unwrappedTimestampsUs: List<Long>,
         val conservativeTransition: Boolean,
     )
@@ -27,11 +31,12 @@ class PulseImuStreamTracker {
     private val recentSeqSet = HashSet<Int>(RECENT_SEQ_WINDOW_SIZE * 2)
 
     private var lastT0RawUs: Long? = null
+    private var lastAcceptedEndTimestampUs: Long? = null
     private var timestampRolloverOffsetUs: Long = 0L
 
     private var lastUptimeMs: Long? = null
     private var lastGyroCalApplied: Boolean? = null
-    private var expectResetPending: Boolean = false
+    private var discontinuityPending: Boolean = false
     private var transitionGracePacketsRemaining: Int = 0
 
     fun onNewConnectionGeneration(generation: Long) {
@@ -40,11 +45,24 @@ class PulseImuStreamTracker {
         resetStreamCounters()
         lastUptimeMs = null
         lastGyroCalApplied = null
+        discontinuityPending = true
+        transitionGracePacketsRemaining = 0
     }
 
-    fun expectSequenceReset() {
-        expectResetPending = true
+    /**
+     * Called ONLY after an `RST` command is confirmed by device status (or acknowledged),
+     * never before write confirmation and never on local UI diagnostics counter clear.
+     */
+    fun confirmSequenceReset(expectedGeneration: Long) {
+        if (expectedGeneration != connectionGeneration) return
+        streamEpoch += 1L
+        resetStreamCounters()
+        discontinuityPending = true
         transitionGracePacketsRemaining = 2
+    }
+
+    fun markExternalDiscontinuity() {
+        discontinuityPending = true
     }
 
     fun markModeTransition() {
@@ -53,87 +71,136 @@ class PulseImuStreamTracker {
 
     /**
      * Inspects a [DecodedPulseImuPacket.ControlStatus] for firmware reboot (uptime drop) or
-     * streaming state transitions. Returns `true` if a firmware reboot was detected.
+     * uptime rollover. Returns `true` if a firmware reboot was detected.
      */
     fun onStatusObserved(uptimeMs: Long): Boolean {
         val prevUptime = lastUptimeMs
         lastUptimeMs = uptimeMs
-        if (prevUptime != null && uptimeMs + REBOOT_UPTIME_DROP_THRESHOLD_MS < prevUptime) {
-            streamEpoch += 1L
-            resetStreamCounters()
-            transitionGracePacketsRemaining = 2
-            return true
+        if (prevUptime != null && uptimeMs < prevUptime) {
+            val diff = prevUptime - uptimeMs
+            // Distinguish true 32-bit uptime rollover (~49.7 days) from firmware reboot
+            val isUint32Rollover = diff > UINT32_HALF_RANGE
+            if (!isUint32Rollover && diff > REBOOT_UPTIME_DROP_THRESHOLD_MS) {
+                streamEpoch += 1L
+                resetStreamCounters()
+                discontinuityPending = true
+                transitionGracePacketsRemaining = 2
+                return true
+            }
         }
         return false
     }
 
     fun trackPacket(packet: DecodedPulseImuPacket.ImuData): PacketTrackingResult {
-        if (expectResetPending) {
-            expectResetPending = false
-            streamEpoch += 1L
-            resetStreamCounters()
-        }
-
         val seq = packet.sequenceNumber and 0xFFFF
         var isDuplicate = false
         var isOutOfOrder = false
         var missingGap = 0L
 
         val prevHighest = highestSeq
+        val candidateHighestSeq: Int
         if (prevHighest == null) {
-            highestSeq = seq
-            recordSeq(seq)
+            candidateHighestSeq = seq
         } else {
             val forwardDelta = (seq - prevHighest) and 0xFFFF
             when {
                 forwardDelta == 0 -> {
                     isDuplicate = true
+                    candidateHighestSeq = prevHighest
                 }
                 forwardDelta in 1..0x7FFF -> {
                     missingGap = (forwardDelta - 1).toLong()
-                    highestSeq = seq
-                    recordSeq(seq)
+                    candidateHighestSeq = seq
                 }
                 else -> {
-                    // Backward relative to highestSeq (within recent window or stale)
                     if (recentSeqSet.contains(seq)) {
                         isDuplicate = true
                     } else {
                         isOutOfOrder = true
-                        recordSeq(seq)
                     }
+                    candidateHighestSeq = prevHighest
                 }
             }
         }
 
-        // Unwrap 32-bit microsecond timestamp (distinguishing modular rollover from stale/OOO packet)
+        // Reject duplicate or out-of-order packets BEFORE updating timestamp/seq baselines
+        if (isDuplicate || isOutOfOrder) {
+            if (isOutOfOrder) {
+                recordSeq(seq)
+            }
+            return PacketTrackingResult(
+                connectionGeneration = connectionGeneration,
+                streamEpoch = streamEpoch,
+                accepted = false,
+                isDuplicate = isDuplicate,
+                isOutOfOrder = isOutOfOrder,
+                isInvalidTimestamp = false,
+                rejectionReason = if (isDuplicate) "Duplicate sequence $seq" else "Out-of-order sequence $seq (highest=$prevHighest)",
+                missingPacketGap = 0L,
+                discontinuityBefore = false,
+                unwrappedTimestampsUs = emptyList(),
+                conservativeTransition = false,
+            )
+        }
+
+        // Unwrap 32-bit microsecond timestamp & validate cross-packet monotonicity
         val t0 = packet.t0Us and 0xFFFF_FFFFL
         val prevT0 = lastT0RawUs
+        var candidateRolloverOffset = timestampRolloverOffsetUs
         val unwrappedT0 = if (prevT0 == null) {
-            lastT0RawUs = t0
             t0
         } else if (t0 >= prevT0) {
-            // Normal forward progression (or equal)
-            if (!isOutOfOrder && !isDuplicate) {
-                lastT0RawUs = t0
-            }
-            timestampRolloverOffsetUs + t0
+            candidateRolloverOffset + t0
         } else {
             val backwardDiff = prevT0 - t0
-            if (backwardDiff > UINT32_HALF_RANGE && !isOutOfOrder && !isDuplicate) {
-                // Valid 32-bit wrap (~71.58 min)
-                timestampRolloverOffsetUs += UINT32_MODULUS
-                lastT0RawUs = t0
-                timestampRolloverOffsetUs + t0
+            if (backwardDiff > UINT32_HALF_RANGE) {
+                candidateRolloverOffset += UINT32_MODULUS
+                candidateRolloverOffset + t0
             } else {
-                // Out-of-order / delayed frame before current timestamp
-                timestampRolloverOffsetUs + t0
+                // Unexpected backward timestamp even though sequence number advanced
+                return PacketTrackingResult(
+                    connectionGeneration = connectionGeneration,
+                    streamEpoch = streamEpoch,
+                    accepted = false,
+                    isDuplicate = false,
+                    isOutOfOrder = false,
+                    isInvalidTimestamp = true,
+                    rejectionReason = "Backward timestamp t0=$t0 < prevT0=$prevT0 at seq=$seq",
+                    missingPacketGap = 0L,
+                    discontinuityBefore = true.also { discontinuityPending = true },
+                    unwrappedTimestampsUs = emptyList(),
+                    conservativeTransition = false,
+                )
             }
         }
 
-        val unwrappedSamples = packet.samples.map { sample ->
-            unwrappedT0 + sample.dtUs
+        val unwrappedSamples = packet.samples.map { sample -> unwrappedT0 + sample.dtUs }
+        val prevEndTs = lastAcceptedEndTimestampUs
+        if (prevEndTs != null && unwrappedSamples.first() <= prevEndTs) {
+            return PacketTrackingResult(
+                connectionGeneration = connectionGeneration,
+                streamEpoch = streamEpoch,
+                accepted = false,
+                isDuplicate = false,
+                isOutOfOrder = false,
+                isInvalidTimestamp = true,
+                rejectionReason = "Overlapping/non-monotonic cross-packet timestamp ${unwrappedSamples.first()} <= prevEnd=$prevEndTs at seq=$seq",
+                missingPacketGap = 0L,
+                discontinuityBefore = true.also { discontinuityPending = true },
+                unwrappedTimestampsUs = emptyList(),
+                conservativeTransition = false,
+            )
         }
+
+        // Packet is valid & accepted: commit sequence and timestamp baselines
+        highestSeq = candidateHighestSeq
+        recordSeq(seq)
+        lastT0RawUs = t0
+        timestampRolloverOffsetUs = candidateRolloverOffset
+        lastAcceptedEndTimestampUs = unwrappedSamples.last()
+
+        val hasDiscontinuity = discontinuityPending || missingGap > 0L
+        discontinuityPending = false
 
         val calChanged = lastGyroCalApplied != null && lastGyroCalApplied != packet.gyroCalApplied
         lastGyroCalApplied = packet.gyroCalApplied
@@ -145,9 +212,13 @@ class PulseImuStreamTracker {
         return PacketTrackingResult(
             connectionGeneration = connectionGeneration,
             streamEpoch = streamEpoch,
-            isDuplicate = isDuplicate,
-            isOutOfOrder = isOutOfOrder,
+            accepted = true,
+            isDuplicate = false,
+            isOutOfOrder = false,
+            isInvalidTimestamp = false,
+            rejectionReason = null,
             missingPacketGap = missingGap,
+            discontinuityBefore = hasDiscontinuity,
             unwrappedTimestampsUs = unwrappedSamples,
             conservativeTransition = conservative,
         )
@@ -158,6 +229,7 @@ class PulseImuStreamTracker {
         recentSeqWindow.clear()
         recentSeqSet.clear()
         lastT0RawUs = null
+        lastAcceptedEndTimestampUs = null
         timestampRolloverOffsetUs = 0L
     }
 
