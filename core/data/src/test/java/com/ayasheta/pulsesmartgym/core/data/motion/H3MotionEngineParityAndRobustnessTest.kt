@@ -333,7 +333,7 @@ class H3MotionEngineParityAndRobustnessTest {
     }
 
     @Test
-    fun endToEndRawBlePackets_toMotionEngine_completesQuantizedRep() = runTest {
+    fun endToEndRawBlePackets_toMotionEngine_completesQuantizedRep() = runTest(UnconfinedTestDispatcher()) {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val transport = FakeBleTransport()
         val dataSource = RealBleDeviceDataSource(
@@ -369,9 +369,10 @@ class H3MotionEngineParityAndRobustnessTest {
 
         val adapter = PulseMotionPipelineAdapter(
             deviceRepository = repo,
-            scope = CoroutineScope(SupervisorJob() + dispatcher),
+            parentScope = backgroundScope,
+            engineDispatcher = dispatcher,
         )
-        adapter.start(
+        adapter.startAndAwaitReady(
             config = MotionProcessingConfig(exerciseProfile = ExerciseMotionProfile.BICEP_CURL_FOREARM_CANDIDATE),
             calibration = MotionCalibrationState(isGyroCalibrated = true),
         )

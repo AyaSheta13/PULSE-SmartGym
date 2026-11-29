@@ -17,6 +17,7 @@ class StreamingRepetitionFsm(
     data class StepOutcome(
         val completed: Boolean = false,
         val rejectedIncomplete: Boolean = false,
+        val rejectionReason: String? = null,
         val repNumber: Int = 0,
         val classification: RepClassification = RepClassification.FULL,
         val romDeg: Float = 0.0f,
@@ -124,6 +125,11 @@ class StreamingRepetitionFsm(
 
         when (phase) {
             RepFsmPhase.START -> {
+                if (!profile.isRepetitivelyTrackable || profile.isIsometric) {
+                    prevSig = signal
+                    prevT = timestampSec
+                    return StepOutcome()
+                }
                 if (exc < 0.0f) {
                     baseline = 0.85f * baseline + 0.15f * signal
                     exc = (signal - baseline) * sign
@@ -188,7 +194,15 @@ class StreamingRepetitionFsm(
             RepFsmPhase.PHASE_2 -> {
                 peakGyroInRep = max(peakGyroInRep, gyroMagDps)
                 peakDynAccelInRep = max(peakDynAccelInRep, dynAccelMps2)
-                if (exc <= profile.returnExcursionDeg ||
+                if ((timestampSec - repStartT) > profile.maxRepDurationSec) {
+                    incompleteCount++
+                    outcome = StepOutcome(
+                        rejectedIncomplete = true,
+                        rejectionReason = "Exceeded maxRepDurationSec (${profile.maxRepDurationSec}s)",
+                        romDeg = peakExc,
+                    )
+                    phase = RepFsmPhase.START
+                } else if (exc <= profile.returnExcursionDeg ||
                     (exc <= profile.enterExcursionDeg * 1.15f &&
                         abs(directedRate) < 4.0f &&
                         (timestampSec - peakT) > 0.35)
@@ -196,12 +210,18 @@ class StreamingRepetitionFsm(
                     val totalDur = (timestampSec - repStartT).toFloat()
                     if (totalDur < profile.minRepDurationSec) {
                         incompleteCount++
-                        outcome = StepOutcome(rejectedIncomplete = true, romDeg = peakExc)
+                        outcome = StepOutcome(
+                            rejectedIncomplete = true,
+                            rejectionReason = "Below minRepDurationSec (${profile.minRepDurationSec}s)",
+                            romDeg = peakExc,
+                        )
                         phase = RepFsmPhase.START
                     } else {
                         repCount++
-                        val conc = (peakT - repStartT).toFloat()
-                        val ecc = (timestampSec - peakT).toFloat()
+                        val outboundDur = (peakT - repStartT).toFloat()
+                        val returnDur = (timestampSec - peakT).toFloat()
+                        val conc = if (profile.outboundIsConcentric) outboundDur else returnDur
+                        val ecc = if (profile.outboundIsConcentric) returnDur else outboundDur
                         val classification = if (profile.classifyBelowTargetAsPartial &&
                             peakExc < profile.targetRomMinDeg
                         ) {
@@ -226,10 +246,6 @@ class StreamingRepetitionFsm(
                         lastCompleteT = timestampSec
                         phase = RepFsmPhase.REP_COMPLETED
                     }
-                } else if ((timestampSec - repStartT) > profile.maxRepDurationSec) {
-                    incompleteCount++
-                    outcome = StepOutcome(rejectedIncomplete = true, romDeg = peakExc)
-                    phase = RepFsmPhase.START
                 }
             }
 

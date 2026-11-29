@@ -17,9 +17,9 @@
 | 1 | H0-S — Firmware/source audit and baseline | Complete; H0 physical deferred |
 | 2 | H1 — Real BLE protocol | Implemented; corrective work in H2 |
 | 3 | H2-S — BLE hardening, capture and analyzer | Complete (follow-up GATT token, ordered input, and freshness safeguards verified) |
-| 4 | H3 — Streaming motion processing and algorithm parity | Complete (pure-Kotlin engine verified against reference C++ parity trace; physical validation deferred) |
-| 5 | H4 — Exercise profiles and calibration | Next |
-| 6 | H5 — Measurement UI and persistence | Pending |
+| 4 | H3 — Streaming motion processing and algorithm parity | Complete (corrective work & parity verified in H4) |
+| 5 | H4 — Exercise profiles and calibration | Complete (software profiles, transforms, calibration workflow & Room v6 verified; physical validation deferred) |
+| 6 | H5 — Measurement UI and persistence | Next |
 | 7 | H7 — Software QA and distributable APK | Pending |
 | 8 | H8-A — Reviewed main merge and hardware-team handoff | Pending; owner merge approval required |
 | 9 | Deferred H0-P/H2-P, then H6 — Real device and motion accuracy | Deferred until handoff |

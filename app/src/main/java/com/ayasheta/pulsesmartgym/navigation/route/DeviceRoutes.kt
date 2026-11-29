@@ -13,4 +13,7 @@ data object DeviceDiscovery : NavKey
 data object HardwareDiagnostics : NavKey
 
 @Serializable
+data object CalibrationWorkflow : NavKey
+
+@Serializable
 data object EditProfile : NavKey

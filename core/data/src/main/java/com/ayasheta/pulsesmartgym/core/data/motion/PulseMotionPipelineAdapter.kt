@@ -9,68 +9,128 @@ import com.ayasheta.pulsesmartgym.core.model.motion.MotionCalibrationState
 import com.ayasheta.pulsesmartgym.core.model.motion.MotionEngineSnapshot
 import com.ayasheta.pulsesmartgym.core.model.motion.MotionProcessingConfig
 import com.ayasheta.pulsesmartgym.core.model.motion.MotionProcessingEngine
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Connects [DeviceRepository.measurementInputs] (ordered BLE samples + discontinuities) to a
- * single [MotionProcessingEngine] instance off the Android main thread.
+ * Serializes all [MotionProcessingEngine] lifecycle and sample-processing operations onto a single
+ * off-main-thread execution context, preventing concurrent state mutations and stale window leaks.
  *
- * Does NOT emit workout repetitions to Room or SetExecution in H3 (deferred to H4/H5).
+ * Does NOT persist workout repetitions to Room or bind to SetExecution during H3/H4 (deferred to H5).
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class PulseMotionPipelineAdapter(
     private val deviceRepository: DeviceRepository,
     val engine: MotionProcessingEngine = PulseMotionProcessingEngine(),
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    parentScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    private val engineDispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1),
 ) {
-    private val _events = MutableSharedFlow<MeasurementEngineEvent>(extraBufferCapacity = 128)
+    private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]) + engineDispatcher)
+    private val windowSeq = AtomicLong(0L)
+
+    /**
+     * High-frequency diagnostic events (peaks, resets, rejections); slow collectors drop oldest.
+     */
+    private val _events = MutableSharedFlow<MeasurementEngineEvent>(
+        extraBufferCapacity = 256,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
     val events: Flow<MeasurementEngineEvent> = _events.asSharedFlow()
+
+    /**
+     * Durable repetition-completion delivery channel for H5 workout integration; never silently dropped.
+     */
+    private val _repCompletedChannel = Channel<MeasurementEngineEvent.RepCompleted>(capacity = Channel.UNLIMITED)
+    val repCompletedEvents: Flow<MeasurementEngineEvent.RepCompleted> = _repCompletedChannel.receiveAsFlow()
 
     val snapshot: StateFlow<MotionEngineSnapshot> get() = engine.snapshot
 
     private var collectionJob: Job? = null
+    private var activeWindowId: String = ""
+    private var activeGeneration: Long = 0L
 
     fun start(
         config: MotionProcessingConfig = MotionProcessingConfig(),
         calibration: MotionCalibrationState = MotionCalibrationState(),
     ) {
-        stop()
-        engine.configure(config, calibration)
-        val gen = deviceRepository.linkState.value.connectionGeneration
-        engine.startWindow(connectionGeneration = gen, streamEpoch = 0L)
+        val requestedGen = deviceRepository.linkState.value.connectionGeneration
+        val newWindowId = "win-${windowSeq.incrementAndGet()}"
 
-        collectionJob = scope.launch {
-            launch {
-                deviceRepository.linkState.collect { link ->
-                    if (link.providerType != DeviceProviderType.REAL_BLE ||
-                        link.phase == DeviceConnectionState.DISCONNECTED ||
-                        link.phase == DeviceConnectionState.CONNECTION_LOST ||
-                        link.phase == DeviceConnectionState.FAILED
-                    ) {
-                        engine.stopWindow()
+        scope.launch {
+            collectionJob?.cancel()
+            collectionJob = null
+
+            activeWindowId = newWindowId
+            activeGeneration = requestedGen
+            engine.configure(config, calibration)
+            engine.startWindow(connectionGeneration = requestedGen, streamEpoch = 0L, windowId = newWindowId)
+
+            collectionJob = scope.launch {
+                launch {
+                    deviceRepository.linkState.collect { link ->
+                        if (activeWindowId != newWindowId) return@collect
+                        if (link.providerType != DeviceProviderType.REAL_BLE ||
+                            link.connectionGeneration != activeGeneration ||
+                            link.phase == DeviceConnectionState.DISCONNECTED ||
+                            link.phase == DeviceConnectionState.CONNECTION_LOST ||
+                            link.phase == DeviceConnectionState.FAILED
+                        ) {
+                            engine.stopWindow()
+                        }
                     }
                 }
-            }
-            deviceRepository.measurementInputs.collect { input ->
-                val out = when (input) {
-                    is ImuMeasurementInput.Sample -> engine.processSample(input.sample)
-                    is ImuMeasurementInput.Discontinuity -> engine.handleDiscontinuity(input.event)
+                deviceRepository.measurementInputs.collect { input ->
+                    if (activeWindowId != newWindowId) return@collect
+                    if (activeGeneration != 0L && input.connectionGeneration != activeGeneration) return@collect
+                    val out = when (input) {
+                        is ImuMeasurementInput.Sample -> engine.processSample(input.sample)
+                        is ImuMeasurementInput.Discontinuity -> engine.handleDiscontinuity(input.event)
+                    }
+                    out.forEach { ev ->
+                        _events.tryEmit(ev)
+                        if (ev is MeasurementEngineEvent.RepCompleted) {
+                            _repCompletedChannel.send(ev)
+                        }
+                    }
                 }
-                out.forEach { _events.tryEmit(it) }
             }
         }
     }
 
+    suspend fun startAndAwaitReady(
+        config: MotionProcessingConfig = MotionProcessingConfig(),
+        calibration: MotionCalibrationState = MotionCalibrationState(),
+    ) {
+        start(config, calibration)
+        withContext(engineDispatcher) { }
+    }
+
     fun stop() {
-        collectionJob?.cancel()
-        collectionJob = null
-        engine.stopWindow()
+        scope.launch {
+            collectionJob?.cancel()
+            collectionJob = null
+            activeWindowId = ""
+            engine.stopWindow()
+        }
+    }
+
+    fun reset(reason: String = "Adapter reset") {
+        scope.launch {
+            engine.reset(reason)
+        }
     }
 }

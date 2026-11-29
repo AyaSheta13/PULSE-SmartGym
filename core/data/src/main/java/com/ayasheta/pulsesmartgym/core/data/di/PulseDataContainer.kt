@@ -21,6 +21,7 @@ import com.ayasheta.pulsesmartgym.core.data.local.database.RoomTransactionRunner
 import com.ayasheta.pulsesmartgym.core.data.local.preferences.PulsePreferencesDataSource
 import com.ayasheta.pulsesmartgym.core.data.local.preferences.pulsePreferencesDataStore
 import com.ayasheta.pulsesmartgym.core.data.repository.auth.LocalAuthRepository
+import com.ayasheta.pulsesmartgym.core.data.repository.calibration.RoomCalibrationRepository
 import com.ayasheta.pulsesmartgym.core.data.repository.exercise.RoomExerciseRepository
 import com.ayasheta.pulsesmartgym.core.data.repository.history.RoomWorkoutHistoryRepository
 import com.ayasheta.pulsesmartgym.core.data.repository.profile.DataStoreUserPreferencesRepository
@@ -28,6 +29,7 @@ import com.ayasheta.pulsesmartgym.core.data.repository.profile.RoomUserProfileRe
 import com.ayasheta.pulsesmartgym.core.data.repository.session.RoomWorkoutSessionRepository
 import com.ayasheta.pulsesmartgym.core.data.repository.workout.RoomWorkoutPlanRepository
 import com.ayasheta.pulsesmartgym.core.model.repository.AuthRepository
+import com.ayasheta.pulsesmartgym.core.model.repository.CalibrationRepository
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceRepository
 import com.ayasheta.pulsesmartgym.core.model.repository.ExerciseRepository
 import com.ayasheta.pulsesmartgym.core.model.repository.UserPreferencesRepository
@@ -55,6 +57,7 @@ open class PulseDataContainer(
             PulseDatabase.MIGRATION_2_3,
             PulseDatabase.MIGRATION_3_4,
             PulseDatabase.MIGRATION_4_5,
+            PulseDatabase.MIGRATION_5_6,
         ).build()
     }
 
@@ -134,6 +137,10 @@ open class PulseDataContainer(
             transactionRunner = transactionRunner,
             allowDemoSignIn = isDebuggable,
         )
+    }
+
+    open val calibrationRepository: CalibrationRepository by lazy {
+        RoomCalibrationRepository(database.calibrationDao())
     }
 
     class IsolatedTestContainer(

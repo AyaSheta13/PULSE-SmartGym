@@ -2,6 +2,8 @@ package com.ayasheta.pulsesmartgym.core.model.exercise
 
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceCapabilities
 import com.ayasheta.pulsesmartgym.core.model.device.ExecutionEnvironmentKind
+import com.ayasheta.pulsesmartgym.core.model.motion.PhysicalCapabilityState
+import com.ayasheta.pulsesmartgym.core.model.motion.PhysicalImuExerciseCatalog
 
 enum class TrackingMovementStrategy {
     LINEAR,
@@ -69,17 +71,51 @@ object ExerciseTrackingCatalog {
         environment: ExecutionEnvironmentKind,
         hasCalibration: Boolean = false,
     ): DeviceCapabilities {
-        val allowAutomatic = deviceCapabilities.automaticRepEvents &&
-            exerciseConfig.supportsAutomaticRepDetection &&
-            (environment == ExecutionEnvironmentKind.DEMO ||
-                (exerciseConfig.strategy != TrackingMovementStrategy.MANUAL_ONLY && hasCalibration))
+        if (environment == ExecutionEnvironmentKind.DEMO) {
+            val allowDemoAuto = deviceCapabilities.automaticRepEvents &&
+                exerciseConfig.supportsAutomaticRepDetection
+            return deviceCapabilities.copy(
+                automaticRepEvents = allowDemoAuto,
+                fullPartialClassification = deviceCapabilities.fullPartialClassification && allowDemoAuto,
+                angularRom = deviceCapabilities.angularRom && exerciseConfig.supportsAngularRom,
+                linearRom = deviceCapabilities.linearRom && exerciseConfig.supportsLinearRom,
+                peakAcceleration = deviceCapabilities.peakAcceleration && exerciseConfig.supportsPeakAcceleration,
+            )
+        }
+
+        // Physical hardware requires an explicitly mapped physical IMU profile (no generic fallback).
+        val physicalEntry = PhysicalImuExerciseCatalog.findEntry(exerciseConfig.exerciseId)
+        val hasMappedProfile = physicalEntry?.profile != null && physicalEntry.supportsRepCounting
+        val allowPhysicalAuto = deviceCapabilities.automaticRepEvents &&
+            hasMappedProfile &&
+            (!physicalEntry!!.calibrationRequired || hasCalibration)
+
+        val legacyLinearOnly = deviceCapabilities.automaticRepEvents &&
+            deviceCapabilities.linearRom &&
+            exerciseConfig.supportsLinearRom &&
+            hasCalibration
+
         return deviceCapabilities.copy(
-            automaticRepEvents = allowAutomatic,
-            fullPartialClassification = deviceCapabilities.fullPartialClassification && allowAutomatic,
-            angularRom = deviceCapabilities.angularRom && exerciseConfig.supportsAngularRom,
-            linearRom = deviceCapabilities.linearRom && exerciseConfig.supportsLinearRom,
-            peakAcceleration = deviceCapabilities.peakAcceleration && exerciseConfig.supportsPeakAcceleration,
+            automaticRepEvents = allowPhysicalAuto,
+            fullPartialClassification = deviceCapabilities.fullPartialClassification && allowPhysicalAuto && physicalEntry.supportsFullPartial,
+            angularRom = deviceCapabilities.angularRom && (physicalEntry?.supportsAngularRom == true),
+            linearRom = legacyLinearOnly, // Angular-only single-IMU engine does not compute linear displacement in H4
+            peakAcceleration = deviceCapabilities.peakAcceleration && (physicalEntry?.supportsPeakAcceleration == true),
         )
+    }
+
+    fun physicalCapabilityState(
+        exerciseId: String?,
+        hasValidCalibration: Boolean,
+    ): PhysicalCapabilityState {
+        val entry = PhysicalImuExerciseCatalog.findEntry(exerciseId)
+            ?: return PhysicalCapabilityState.MANUAL_ONLY
+        if (entry.profile == null) return entry.capabilityState
+        return if (hasValidCalibration) {
+            PhysicalCapabilityState.MEASUREMENT_READY_CANDIDATE
+        } else {
+            PhysicalCapabilityState.CALIBRATION_REQUIRED
+        }
     }
 
     private fun linear(id: String) = ExerciseTrackingConfiguration(

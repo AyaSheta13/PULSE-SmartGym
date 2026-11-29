@@ -6,12 +6,14 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.ayasheta.pulsesmartgym.core.data.local.database.converter.PulseTypeConverters
+import com.ayasheta.pulsesmartgym.core.data.local.database.dao.CalibrationDao
 import com.ayasheta.pulsesmartgym.core.data.local.database.dao.ExerciseDao
 import com.ayasheta.pulsesmartgym.core.data.local.database.dao.LocalAccountDao
 import com.ayasheta.pulsesmartgym.core.data.local.database.dao.OwnerSeedStateDao
 import com.ayasheta.pulsesmartgym.core.data.local.database.dao.UserProfileDao
 import com.ayasheta.pulsesmartgym.core.data.local.database.dao.WorkoutPlanDao
 import com.ayasheta.pulsesmartgym.core.data.local.database.dao.WorkoutSessionDao
+import com.ayasheta.pulsesmartgym.core.data.local.database.entity.CalibrationRecordEntity
 import com.ayasheta.pulsesmartgym.core.data.local.database.entity.ExerciseEntity
 import com.ayasheta.pulsesmartgym.core.data.local.database.entity.LocalAccountEntity
 import com.ayasheta.pulsesmartgym.core.data.local.database.entity.OwnerSeedStateEntity
@@ -41,8 +43,9 @@ import com.ayasheta.pulsesmartgym.core.data.local.database.entity.WorkoutSession
         LocalAccountEntity::class,
         UserProfileEntity::class,
         OwnerSeedStateEntity::class,
+        CalibrationRecordEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 @TypeConverters(PulseTypeConverters::class)
@@ -53,6 +56,7 @@ abstract class PulseDatabase : RoomDatabase() {
     abstract fun localAccountDao(): LocalAccountDao
     abstract fun userProfileDao(): UserProfileDao
     abstract fun ownerSeedStateDao(): OwnerSeedStateDao
+    abstract fun calibrationDao(): CalibrationDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -133,6 +137,35 @@ abstract class PulseDatabase : RoomDatabase() {
                         `starterPlansSeeded` INTEGER NOT NULL,
                         `seededAtEpochMs` INTEGER NOT NULL,
                         PRIMARY KEY(`ownerProfileId`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `scoped_calibrations` (
+                        `id` TEXT NOT NULL,
+                        `ownerId` TEXT NOT NULL,
+                        `deviceId` TEXT NOT NULL,
+                        `firmwareSignature` TEXT NOT NULL,
+                        `exerciseId` TEXT NOT NULL,
+                        `profileId` TEXT NOT NULL,
+                        `profileVersion` INTEGER NOT NULL,
+                        `placement` TEXT NOT NULL,
+                        `mountingOrientation` TEXT NOT NULL,
+                        `gyroBiasXDps` REAL NOT NULL,
+                        `gyroBiasYDps` REAL NOT NULL,
+                        `gyroBiasZDps` REAL NOT NULL,
+                        `referenceRollDeg` REAL NOT NULL,
+                        `referencePitchDeg` REAL NOT NULL,
+                        `confidence` REAL NOT NULL,
+                        `calibrationRevision` INTEGER NOT NULL,
+                        `calibratedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
                     )
                     """.trimIndent(),
                 )

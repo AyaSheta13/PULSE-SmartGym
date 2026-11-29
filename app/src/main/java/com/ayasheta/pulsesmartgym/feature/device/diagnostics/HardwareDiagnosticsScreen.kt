@@ -506,6 +506,10 @@ fun HardwareDiagnosticsContent(
             }
 
             DiagCard(title = "H3 Motion Engine Diagnostics (Dev / Isolated)") {
+                DiagRow("Profile & Revision", "${motionSnapshot.profileId} v${motionSnapshot.profileVersion} (cfg ${motionSnapshot.configRevision})")
+                DiagRow("Measurement Eligibility", motionSnapshot.measurementEligibility.name)
+                DiagRow("Rejection Reason", motionSnapshot.lastRejectionReason ?: "—")
+                DiagRow("Physical Validation", "Pending H6 physical trials")
                 DiagRow("FSM Phase", motionSnapshot.fsmPhase.name, tag = "diag_h3_fsm_phase")
                 DiagRow(
                     "Processed / Rejected",
@@ -537,6 +541,58 @@ fun HardwareDiagnosticsContent(
                     onClick = onReplayMotionDemo,
                     modifier = Modifier.fillMaxWidth().testTag("button_diag_replay_h3"),
                 )
+            }
+
+            DiagCard(title = "H4 Developer Tuning (Isolated Overrides)") {
+                var tuningProfileId by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("bicep_curl_forearm") }
+                var minValidRomDeg by androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(65f) }
+                var maxRepDurSec by androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(9.0f) }
+                var tuningRev by androidx.compose.runtime.remember { androidx.compose.runtime.mutableLongStateOf(1L) }
+                var isOverride by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+
+                DiagRow("Mode", if (isOverride) "EXPERIMENTAL OVERRIDE" else "REFERENCE DEFAULTS")
+                DiagRow("Profile / Config Rev", "$tuningProfileId (rev $tuningRev)")
+                DiagRow("Min Valid ROM / Max Dur", "${"%.0f".format(minValidRomDeg)}° / ${"%.1f".format(maxRepDurSec)}s")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SecondaryActionButton(
+                        label = if (tuningProfileId == "bicep_curl_forearm") "Switch to Squat" else "Switch to Curl",
+                        enabled = !motionSnapshot.isWindowActive,
+                        onClick = {
+                            val nextIsSquat = tuningProfileId == "bicep_curl_forearm"
+                            val p = if (nextIsSquat) {
+                                com.ayasheta.pulsesmartgym.core.model.motion.ExerciseMotionProfile.SQUAT_THIGH_CANDIDATE
+                            } else {
+                                com.ayasheta.pulsesmartgym.core.model.motion.ExerciseMotionProfile.BICEP_CURL_FOREARM_CANDIDATE
+                            }
+                            tuningProfileId = p.profileId
+                            minValidRomDeg = p.minValidRomDeg
+                            maxRepDurSec = p.maxRepDurationSec
+                            tuningRev++
+                            isOverride = false
+                            onReplayMotionDemo()
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SecondaryActionButton(
+                        label = "Reset Reference",
+                        enabled = !motionSnapshot.isWindowActive,
+                        onClick = {
+                            val p = if (tuningProfileId == "squat_thigh") {
+                                com.ayasheta.pulsesmartgym.core.model.motion.ExerciseMotionProfile.SQUAT_THIGH_CANDIDATE
+                            } else {
+                                com.ayasheta.pulsesmartgym.core.model.motion.ExerciseMotionProfile.BICEP_CURL_FOREARM_CANDIDATE
+                            }
+                            minValidRomDeg = p.minValidRomDeg
+                            maxRepDurSec = p.maxRepDurationSec
+                            tuningRev++
+                            isOverride = false
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
 
             DiagCard(title = "Developer Replay Tools (Isolated from Genuine Data)") {

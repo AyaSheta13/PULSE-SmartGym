@@ -52,6 +52,8 @@ import com.ayasheta.pulsesmartgym.core.model.device.DeviceConnectionState
 import com.ayasheta.pulsesmartgym.core.model.device.ExecutionEnvironmentKind
 import com.ayasheta.pulsesmartgym.core.model.profile.AuthState
 import com.ayasheta.pulsesmartgym.feature.device.DeviceViewModel
+import com.ayasheta.pulsesmartgym.feature.device.calibration.CalibrationWorkflowScreen
+import com.ayasheta.pulsesmartgym.feature.device.calibration.CalibrationWorkflowViewModel
 import com.ayasheta.pulsesmartgym.feature.device.center.MyDeviceScreen
 import com.ayasheta.pulsesmartgym.feature.device.diagnostics.HardwareDiagnosticsScreen
 import com.ayasheta.pulsesmartgym.feature.device.discovery.DeviceDiscoveryScreen
@@ -118,6 +120,7 @@ import com.ayasheta.pulsesmartgym.navigation.route.EditProfile
 import com.ayasheta.pulsesmartgym.navigation.route.EditWorkoutPlan
 import com.ayasheta.pulsesmartgym.navigation.route.ExerciseDetails
 import com.ayasheta.pulsesmartgym.navigation.route.ExercisePicker
+import com.ayasheta.pulsesmartgym.navigation.route.CalibrationWorkflow
 import com.ayasheta.pulsesmartgym.navigation.route.ForgotPassword
 import com.ayasheta.pulsesmartgym.navigation.route.HardwareDiagnostics
 import com.ayasheta.pulsesmartgym.navigation.route.HistoryTab
@@ -969,6 +972,25 @@ fun rememberPulseEntryProvider(
             },
             showDeveloperDiagnostics = dataContainer.isDeveloperModeAvailable,
             onOpenDeveloperDiagnostics = { navigator.navigate(HardwareDiagnostics) },
+            onOpenCalibrationWorkflow = { navigator.navigate(CalibrationWorkflow) },
+        )
+    }
+
+    entry<CalibrationWorkflow> {
+        val calVm = remember {
+            CalibrationWorkflowViewModel(
+                deviceRepository = dataContainer.deviceRepository,
+                calibrationRepository = dataContainer.calibrationRepository,
+                authRepository = dataContainer.authRepository,
+            )
+        }
+        CalibrationWorkflowScreen(
+            viewModel = calVm,
+            onBackClick = { navigator.navigateBack() },
+            onContinueManualWorkout = {
+                navigator.navigateBack()
+                navigator.selectTab(PulseTab.WORKOUTS)
+            },
         )
     }
 

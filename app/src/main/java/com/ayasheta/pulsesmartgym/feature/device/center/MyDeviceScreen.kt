@@ -49,6 +49,7 @@ fun MyDeviceScreen(
     onStartWorkoutWithAutoTracking: () -> Unit,
     showDeveloperDiagnostics: Boolean = false,
     onOpenDeveloperDiagnostics: () -> Unit = {},
+    onOpenCalibrationWorkflow: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     MyDeviceScreenContent(
@@ -69,6 +70,7 @@ fun MyDeviceScreen(
         onDisconnectClick = viewModel::disconnect,
         showDeveloperDiagnostics = showDeveloperDiagnostics,
         onOpenDeveloperDiagnostics = onOpenDeveloperDiagnostics,
+        onOpenCalibrationWorkflow = onOpenCalibrationWorkflow,
     )
 }
 
@@ -83,6 +85,7 @@ fun MyDeviceScreenContent(
     onDisconnectClick: () -> Unit,
     showDeveloperDiagnostics: Boolean = false,
     onOpenDeveloperDiagnostics: () -> Unit = {},
+    onOpenCalibrationWorkflow: () -> Unit = {},
 ) {
     val link = uiState.linkState
     val isConnected = link.phase == DeviceConnectionState.CONNECTED
@@ -406,6 +409,42 @@ fun MyDeviceScreenContent(
                             color = Color(0xFF6B6763),
                         ),
                     )
+                }
+
+                if (uiState.activeProviderType == DeviceProviderType.REAL_BLE) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White)
+                            .border(BorderStroke(1.dp, Color(0xFFE5DFD9)), RoundedCornerShape(14.dp))
+                            .clickable(onClick = onOpenCalibrationWorkflow)
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("button_open_calibration_workflow"),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            BasicText(
+                                text = "IMU Calibration & Placement",
+                                style = PulseTheme.typography.label.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = WorkoutPalette.TextPrimary,
+                                ),
+                            )
+                            BasicText(
+                                text = "Setup →",
+                                style = PulseTheme.typography.label.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = WorkoutPalette.PrimaryCoral,
+                                ),
+                            )
+                        }
+                    }
                 }
 
                 if (showDeveloperDiagnostics) {
