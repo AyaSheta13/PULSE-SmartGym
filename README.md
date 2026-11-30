@@ -15,7 +15,7 @@
 
 **PULSE** is a modular Android smart-gym application designed to bridge traditional strength-training logging with ESP32-based IMU and distance-sensor telemetry. Athletes can plan workouts, execute sets manually or with compatible Bluetooth Low Energy (BLE) sensor telemetry, track repetition quality (full vs. partial), range of motion, tempo, and peak acceleration, and analyze training progress over time.
 
-> **Hardware Validation Notice (H7 Complete — Physical Validation Deferred):** All Android application features, Room v7 persistence with measurement provenance, analytics, `PULSE-IMU-01` BLE GATT transport, 100 Hz packet decoding, streaming motion processing (`ex_bicep_curl` & `ex_back_squat`), guided calibration, and end-to-end instrumented tests are implemented and verified. **Physical ESP32 validation (H0-P / H2-P / H6) is deferred** until hardware-team handoff (`docs/HARDWARE_TEAM_HANDOFF.md`).
+> **Hardware Validation Notice (H7.1 Audit Complete — Physical Validation Deferred):** All Android application features, Room v7 persistence with measurement provenance, `PBKDF2WithHmacSHA256` local auth, analytics, `PULSE-IMU-01` BLE GATT transport, 100 Hz packet decoding, streaming motion processing (`ex_bicep_curl` & `ex_back_squat`), guided calibration, and end-to-end instrumented tests are implemented and verified. **Physical ESP32 validation (H0-P / H2-P / H6) is deferred** until hardware-team handoff (`docs/HARDWARE_TEAM_HANDOFF.md`).
 
 ---
 
@@ -195,10 +195,11 @@ Run full verification suite:
 | --- | :---: | :---: | :---: | :---: | :---: |
 | `:core:model:test` (JVM unit) | 14 | 0 | 0 | 0 | **PASS** |
 | `:core:designsystem:testDebugUnitTest` (JVM unit) | 4 | 0 | 0 | 0 | **PASS** |
-| `:core:data:testDebugUnitTest` (JVM unit) | 42 | 0 | 0 | 0 | **PASS** |
-| `:app:testDebugUnitTest` (JVM unit) | 74 | 1* | 0 | 0 | **73/74 PASS** (`*`pre-existing flaky `PreP11SplashAndOnboardingTest` passes in isolation) |
+| `:core:data:testDebugUnitTest` (JVM unit) | 46 | 0 | 0 | 0 | **PASS** |
+| `:app:testDebugUnitTest` (JVM unit) | 75 | 0 | 0 | 0 | **PASS** |
 | `:core:data:connectedDebugAndroidTest` (Room v1–v7 + Migrations) | 38 | 0 | 0 | 0 | **PASS** |
-| `:app:connectedDebugAndroidTest` (Compose UI + Curl/Squat BLE E2E) | 78 | 0 | 0 | 0 | **PASS** |
+| `:app:connectedDebugAndroidTest` (Compose UI + Curl/Squat/Calibrate BLE E2E) | 79 | 0 | 0 | 0 | **PASS** |
+| `tools/test_analyze_h2_capture.py` (Python analyzer) | 1 | 0 | 0 | 0 | **PASS** |
 
 - **Android Lint (`:app:lintDebug`) & Builds (`:app:assembleDebug`, `:app:assembleRelease`)**: **PASS**
 
@@ -206,6 +207,6 @@ Run full verification suite:
 
 ## 13. Current Project Status & Known Limitations
 
-- **H7 Software Stabilization & Team-Test APK**: **COMPLETE** (`app/build/outputs/apk/debug/app-debug.apk` verified on `emulator-5554`)
+- **H7.1 Cumulative Audit, Hardening & Team-Test APK**: **COMPLETE** (`app/build/outputs/apk/debug/app-debug.apk` verified on `emulator-5554`; **257/257** automated tests passing)
 - **Physical Hardware Validation (H0-P / H2-P / H6)**: **DEFERRED** until hardware-team handoff
-- **Known Limitations**: See [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) and [docs/H7_FINAL_IMPLEMENTATION_REPORT.md](docs/H7_FINAL_IMPLEMENTATION_REPORT.md).
+- **Known Limitations**: See [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) and [docs/H7_1_CUMULATIVE_AUDIT_REPORT.md](docs/H7_1_CUMULATIVE_AUDIT_REPORT.md).

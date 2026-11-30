@@ -24,8 +24,9 @@ Use this 14-stage checklist when connecting the physical ESP32 (`PULSE-IMU-01`) 
 - **Failure Attribution**: **Firmware / Contract** if UUIDs mismatch or CCCD `0x2902` is missing.
 
 ## Stage 5: Raw Notification & Status Reception
-- **Expected Result**: `Control & Status` emits 20-byte status packets (`whoAmI`, `flags`), and `IMU Data` emits 100 Hz (`0x81`/`0x89` batch) notifications when streaming.
-- **How to Verify**: Inspect `HardwareDiagnosticsScreen` (`Incoming Packets`, `Data Rate`, `Last Packet Hex`).
+- **Expected Result**: `Control & Status` emits 20-byte status packets (`whoAmI`, `flags`), and `IMU Data` samples at **nominal 100 Hz** (BLE notification rate depends on MTU batching: 1 sample = 20B at MTU 23–38; 2–5 samples = 36/50/64/78B at MTU 39–81+, e.g., ~20 notifications/s for 5-sample batches at MTU 247).
+- **Physical Targets (Deferred H2-P)**: 10-minute capture and 30-minute soak targeting mean sample interval `10.0 ± 0.2 ms`, P99 `< 12 ms`, and zero unexpected sample loss/overflow.
+- **How to Verify**: Inspect `HardwareDiagnosticsScreen` (`Incoming Packets`, `Data Rate`, `Last Packet Hex`) and run `python tools/analyze_h2_capture.py`.
 
 ## Stage 6: Packet Decoding & Timestamp Unwrapping
 - **Expected Result**: `PulseImuPacketDecoder` decodes `t0_us`, `dt_us`, `ax/ay/az`, `gx/gy/gz` with `Invalid Packets == 0` and monotonic unwrapped timestamps.

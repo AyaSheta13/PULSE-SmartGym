@@ -152,9 +152,19 @@ class H5CoordinatorAndCalibrationRegressionTest {
         val unsupported = coordinator.resolveReadiness("owner-1", "ex_db_shoulder_press")
         assertTrue(unsupported is PhysicalReadinessResult.UnsupportedExercise)
 
+        // F13: Connected & streaming status without any delivered IMU sample -> DeviceNotReady
+        val noSampleYet = coordinator.resolveReadiness("owner-1", "ex_bicep_curl")
+        assertTrue(noSampleYet is PhysicalReadinessResult.DeviceNotReady)
+
+        // Emit initial stationary compensated IMU sample
+        var seq = 0
+        val warmupSample = generatePitchCycle(directionUp = true, amplitudesDeg = emptyList(), upSec = 0.0, holdSec = 0.0, downSec = 0.0, preSamples = 2, startTsUs = 900_000L)
+        transport.emit(BleTransportEvent.NotificationReceived(BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID, encodeBatch(seq++, warmupSample), 1L))
+        delay(20)
+
         // Missing calibration -> CalibrationRequired
         val needsCal = coordinator.resolveReadiness("owner-1", "ex_bicep_curl")
-        assertTrue(needsCal is PhysicalReadinessResult.CalibrationRequired)
+        assertTrue("Expected CalibrationRequired, got $needsCal", needsCal is PhysicalReadinessResult.CalibrationRequired)
 
         // Save valid forearm calibration
         val curlCal = ScopedCalibrationRecord(
@@ -178,12 +188,6 @@ class H5CoordinatorAndCalibrationRegressionTest {
         assertTrue(readyCurl is PhysicalReadinessResult.Ready)
 
         val collectedReps = mutableListOf<DeviceRepEvent>()
-        val collectJob = backgroundScope.launch {
-            coordinator.repDeliveries.collect { pending ->
-                collectedReps.add(pending.event)
-                pending.ack.complete(true)
-            }
-        }
 
         // Start Curl window and inject 1 FULL + 1 PARTIAL rep via raw BLE packets
         val startRes = coordinator.startSetWindow(
@@ -192,14 +196,24 @@ class H5CoordinatorAndCalibrationRegressionTest {
             exerciseId = "se-1",
             sourceExerciseId = "ex_bicep_curl",
             setIndex = 1,
-            profile = PhysicalImuExerciseCatalog.findProfile("ex_bicep_curl")!!,
-            calibration = curlCal,
         )
         assertTrue(startRes is StartWindowResult.Started)
         val ctx = (startRes as StartWindowResult.Started).context
+        coordinator.registerWorkoutConsumer(
+            WorkoutConsumerBinding(
+                consumerId = "test-consumer",
+                ownerId = "owner-1",
+                sessionId = "sess-1",
+                exerciseId = "se-1",
+                setIndex = 1,
+                windowId = ctx.windowId,
+            ),
+        ) { rep ->
+            collectedReps.add(rep)
+            DeliveryTerminalOutcome.ACCEPTED
+        }
 
         val curlSamples = generatePitchCycle(directionUp = true, amplitudesDeg = listOf(110.0, 75.0), upSec = 1.0, holdSec = 0.2, downSec = 1.4)
-        var seq = 0
         curlSamples.chunked(5).forEach { batch ->
             transport.emit(BleTransportEvent.NotificationReceived(BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID, encodeBatch(seq++, batch), 1L))
         }
@@ -223,7 +237,7 @@ class H5CoordinatorAndCalibrationRegressionTest {
         }
         delay(50)
         assertEquals(2, collectedReps.size)
-        collectJob.cancel()
+        coordinator.unregisterWorkoutConsumer("test-consumer", ctx.windowId)
     }
 
     private fun statusPacket(flags: Int, whoAmI: Int): ByteArray =

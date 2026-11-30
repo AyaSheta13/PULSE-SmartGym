@@ -75,6 +75,7 @@ class RealBleDeviceDataSource(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val timeProviderMs: () -> Long = { System.currentTimeMillis() },
     private val monotonicTimeNs: () -> Long = { System.nanoTime() },
+    private val allowZeroTokenCompatibility: Boolean = true,
 ) : DeviceDataSource {
 
     private data class QueuedNotification(
@@ -999,10 +1000,24 @@ class RealBleDeviceDataSource(
         }
     }
 
+    private val measurementLossGenCounter = AtomicLong(0L)
+    @Volatile
+    private var pendingMeasurementLoss: Boolean = false
+
     private fun isTokenValidForCurrentSession(eventToken: Long): Boolean {
-        if (eventToken == 0L) return true
+        if (eventToken == 0L) return allowZeroTokenCompatibility
         val current = activeTransportToken
-        return current == null || current == eventToken
+        return current != null && current == eventToken
+    }
+
+    private fun emitAuthoritativeDiscontinuity(disc: ImuDiscontinuityEvent) {
+        _discontinuities.tryEmit(disc)
+        if (!_measurementInputs.tryEmit(ImuMeasurementInput.Discontinuity(disc))) {
+            pendingMeasurementLoss = true
+            measurementLossGenCounter.incrementAndGet()
+            consumerOverflowCounter.incrementAndGet()
+            streamTracker.markExternalDiscontinuity()
+        }
     }
 
     private fun handleTransportEvent(event: BleTransportEvent) {
@@ -1016,11 +1031,15 @@ class RealBleDeviceDataSource(
             }
             is BleTransportEvent.GattConnected -> {
                 if (event.connectionToken != 0L) {
+                    val isConnecting = _connectionState.value.phase == DeviceConnectionState.CONNECTING
                     if (activeTransportToken == null) {
+                        if (!isConnecting) return
                         activeTransportToken = event.connectionToken
                     } else if (activeTransportToken != event.connectionToken) {
                         return
                     }
+                } else if (!allowZeroTokenCompatibility) {
+                    return
                 }
                 captureWriter?.recordLifecycleEvent(
                     eventType = "gatt_connected",
@@ -1091,8 +1110,7 @@ class RealBleDeviceDataSource(
                     streamEpoch = streamTracker.streamEpoch,
                     reason = "Transport notification overflow (${event.droppedNotifications})",
                 )
-                _discontinuities.tryEmit(disc)
-                _measurementInputs.tryEmit(ImuMeasurementInput.Discontinuity(disc))
+                emitAuthoritativeDiscontinuity(disc)
                 updateDiagnostics(force = true) {
                     it.copy(androidQueueOverflowCount = queueOverflowCounter.get())
                 }
@@ -1105,8 +1123,7 @@ class RealBleDeviceDataSource(
                     streamEpoch = streamTracker.streamEpoch,
                     reason = if (event.unexpected) "Unexpected BLE disconnect (${event.status})" else "BLE disconnected",
                 )
-                _discontinuities.tryEmit(disc)
-                _measurementInputs.tryEmit(ImuMeasurementInput.Discontinuity(disc))
+                emitAuthoritativeDiscontinuity(disc)
                 connectTimeoutJob?.cancel()
                 freshnessWatchdogJob?.cancel()
                 cancelPendingCommand()
@@ -1309,8 +1326,7 @@ class RealBleDeviceDataSource(
                             streamEpoch = track.streamEpoch,
                             reason = track.rejectionReason ?: "Rejected packet",
                         )
-                        _discontinuities.tryEmit(disc)
-                        _measurementInputs.tryEmit(ImuMeasurementInput.Discontinuity(disc))
+                        emitAuthoritativeDiscontinuity(disc)
                     }
                     updateDiagnostics(force = false) { cur ->
                         cur.copy(
@@ -1339,8 +1355,7 @@ class RealBleDeviceDataSource(
                         reason = if (track.missingPacketGap > 0L) "Packet gap (${track.missingPacketGap})" else "Stream epoch/continuity reset",
                         missingPackets = track.missingPacketGap,
                     )
-                    _discontinuities.tryEmit(disc)
-                    _measurementInputs.tryEmit(ImuMeasurementInput.Discontinuity(disc))
+                    emitAuthoritativeDiscontinuity(disc)
                 }
 
                 val rawMode = _deviceStatus.value?.rawMode ?: !decoded.gyroCalApplied
@@ -1354,7 +1369,13 @@ class RealBleDeviceDataSource(
                     discontinuityBefore = track.discontinuityBefore,
                 )
 
-                domainSamples.forEach { sample ->
+                domainSamples.forEach { rawSample ->
+                    val needsLossReset = pendingMeasurementLoss
+                    val sample = if (needsLossReset && !rawSample.discontinuityBefore) {
+                        rawSample.copy(discontinuityBefore = true)
+                    } else {
+                        rawSample
+                    }
                     val prevTs = lastAcceptedDeviceTimestampUs
                     if (!sample.discontinuityBefore && prevTs != null && sample.unwrappedTimestampUs > prevTs) {
                         val deltaUs = sample.unwrappedTimestampUs - prevTs
@@ -1363,13 +1384,30 @@ class RealBleDeviceDataSource(
                     }
                     lastAcceptedDeviceTimestampUs = sample.unwrappedTimestampUs
 
-                    if (!_imuSamples.tryEmit(sample)) {
-                        consumerOverflowCounter.incrementAndGet()
-                        streamTracker.markExternalDiscontinuity()
+                    // Optional diagnostic sample stream overflow does NOT invalidate authoritative measurement stream
+                    _imuSamples.tryEmit(sample)
+
+                    if (needsLossReset) {
+                        val lossDisc = ImuDiscontinuityEvent(
+                            connectionGeneration = sample.connectionGeneration,
+                            streamEpoch = sample.streamEpoch,
+                            reason = "Measurement buffer overflow (lossGen=${measurementLossGenCounter.get()})",
+                        )
+                        if (!_measurementInputs.tryEmit(ImuMeasurementInput.Discontinuity(lossDisc))) {
+                            measurementLossGenCounter.incrementAndGet()
+                            consumerOverflowCounter.incrementAndGet()
+                            streamTracker.markExternalDiscontinuity()
+                            return@forEach
+                        }
                     }
+
                     if (!_measurementInputs.tryEmit(ImuMeasurementInput.Sample(sample))) {
+                        pendingMeasurementLoss = true
+                        measurementLossGenCounter.incrementAndGet()
                         consumerOverflowCounter.incrementAndGet()
                         streamTracker.markExternalDiscontinuity()
+                    } else {
+                        pendingMeasurementLoss = false
                     }
                     captureWriter?.recordSample(sample, nowNs, accepted = true)
                     if (recentSamplesBuffer.size >= RECENT_SAMPLES_PREVIEW_LIMIT) {
@@ -1409,7 +1447,7 @@ class RealBleDeviceDataSource(
                         meanSampleIntervalMs = meanMs,
                         p99SampleIntervalMs = p99Ms,
                         latestSequenceNumber = decoded.sequenceNumber,
-                        latestSensorTimestampUs = lastSample.deviceTimestampUs,
+                        latestSensorTimestampUs = lastSample.unwrappedTimestampUs,
                         latestPacketSizeBytes = decoded.payloadBytes,
                         latestSamplesPerPacket = decoded.sampleCount,
                         latestImuSample = lastSample,

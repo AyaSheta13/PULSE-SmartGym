@@ -18,22 +18,19 @@ import com.ayasheta.pulsesmartgym.core.model.motion.PhysicalImuExerciseEntry
 import com.ayasheta.pulsesmartgym.core.model.motion.ScopedCalibrationRecord
 import com.ayasheta.pulsesmartgym.core.model.motion.SensorCoordinateTransform
 import com.ayasheta.pulsesmartgym.core.model.repository.CalibrationRepository
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -59,6 +56,15 @@ data class TrackingWindowContext(
     val startBoundaryTimestampUs: Long? = null,
 )
 
+data class WorkoutConsumerBinding(
+    val consumerId: String,
+    val ownerId: String,
+    val sessionId: String,
+    val exerciseId: String,
+    val setIndex: Int,
+    val windowId: String,
+)
+
 data class LiveMotionChartPoint(
     val elapsedSec: Float,
     val signalDeg: Float,
@@ -66,6 +72,7 @@ data class LiveMotionChartPoint(
 )
 
 data class LiveMotionChartState(
+    val windowId: String = "",
     val isPhysicalLiveActive: Boolean = false,
     val signalLabel: String = "",
     val unitLabel: String = "deg",
@@ -73,14 +80,25 @@ data class LiveMotionChartState(
     val statusLabel: String = "Waiting for sensor stream",
 )
 
-data class PendingCoordinatorRep(
-    val event: DeviceRepEvent,
-    val ack: CompletableDeferred<Boolean> = CompletableDeferred(),
-)
-
 sealed interface StartWindowResult {
     data class Started(val context: TrackingWindowContext) : StartWindowResult
     data class Failed(val reason: String) : StartWindowResult
+}
+
+data class FinishSetWindowResult(
+    val allAcknowledged: Boolean,
+    val report: FinishWindowReport? = null,
+    val failureReason: String? = null,
+)
+
+sealed interface ReconnectWindowResult {
+    data class Started(val context: TrackingWindowContext) : ReconnectWindowResult
+    data class CalibrationRequired(val reason: String) : ReconnectWindowResult
+    data class Failed(val reason: String) : ReconnectWindowResult
+}
+
+sealed interface WindowHealthEvent {
+    data class Suspended(val windowId: String, val reason: String) : WindowHealthEvent
 }
 
 sealed interface PhysicalReadinessResult {
@@ -114,9 +132,20 @@ class PhysicalMeasurementCoordinator(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val chartThrottleMs: Long = 50L,
     private val ackTimeoutMs: Long = 3_000L,
+    private val maxSampleStalenessMs: Long = 3_000L,
+    private val timeProviderMs: () -> Long = { System.currentTimeMillis() },
 ) {
+    private data class RegisteredConsumer(
+        val binding: WorkoutConsumerBinding,
+        val onDelivery: suspend (DeviceRepEvent) -> DeliveryTerminalOutcome,
+    )
+
     private val mutex = Mutex()
+    private val consumerLock = Any()
     private val windowCounter = AtomicLong(0L)
+
+    @Volatile
+    private var activeConsumer: RegisteredConsumer? = null
 
     private val _activeContext = MutableStateFlow<TrackingWindowContext?>(null)
     val activeContext: StateFlow<TrackingWindowContext?> = _activeContext.asStateFlow()
@@ -124,19 +153,20 @@ class PhysicalMeasurementCoordinator(
     private val _liveChartState = MutableStateFlow(LiveMotionChartState())
     val liveChartState: StateFlow<LiveMotionChartState> = _liveChartState.asStateFlow()
 
-    private val workoutRepChannel = Channel<PendingCoordinatorRep>(
-        capacity = PulseMotionPipelineAdapter.REP_DELIVERY_CAPACITY,
-        onBufferOverflow = BufferOverflow.SUSPEND,
-    )
-    val repDeliveries: Flow<PendingCoordinatorRep> = workoutRepChannel.receiveAsFlow()
-
     private val _deliveryErrors = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val deliveryErrors: SharedFlow<String> = _deliveryErrors.asSharedFlow()
+
+    private val _diagnosticRepEvents = MutableSharedFlow<DeviceRepEvent>(extraBufferCapacity = 32)
+    val diagnosticRepEvents: SharedFlow<DeviceRepEvent> = _diagnosticRepEvents.asSharedFlow()
+
+    private val _windowHealthEvents = MutableSharedFlow<WindowHealthEvent>(extraBufferCapacity = 16)
+    val windowHealthEvents: SharedFlow<WindowHealthEvent> = _windowHealthEvents.asSharedFlow()
 
     val engineSnapshot: StateFlow<MotionEngineSnapshot> get() = pipelineAdapter.snapshot
 
     private var consumerJob: Job? = null
     private var chartJob: Job? = null
+    private var healthMonitorJob: Job? = null
 
     init {
         scope.launch {
@@ -144,55 +174,111 @@ class PhysicalMeasurementCoordinator(
                 _deliveryErrors.tryEmit(err)
             }
         }
-        consumerJob = pipelineAdapter.attachAuthoritativeConsumer(scope) { delivery ->
-            val ctx = _activeContext.value ?: return@attachAuthoritativeConsumer false
-            if (delivery.windowId != ctx.windowId) {
-                return@attachAuthoritativeConsumer false
+        scope.launch {
+            pipelineAdapter.windowInvalidatedEvents.collect { inv ->
+                val current = _activeContext.value
+                if (current != null && current.windowId == inv.windowId) {
+                    suspendWindowForHealthLoss(inv.windowId, inv.reason)
+                }
             }
+        }
+        consumerJob = pipelineAdapter.attachAuthoritativeConsumer(scope) { delivery ->
+            val ctx = _activeContext.value ?: return@attachAuthoritativeConsumer DeliveryTerminalOutcome.REJECTED
+            val m = delivery.measurement
+            // F15: Validate measurement metadata at delivery boundary; never overwrite mismatches
+            if (delivery.windowId != ctx.windowId ||
+                m.windowId != ctx.windowId ||
+                m.connectionGeneration != ctx.connectionGeneration ||
+                m.streamEpoch != ctx.streamEpoch ||
+                m.profileId != ctx.profileId ||
+                m.profileVersion != ctx.profileVersion ||
+                m.calibrationRevision != ctx.calibrationRevision ||
+                !m.romDeg.isFinite() ||
+                m.romDeg <= 0.0
+            ) {
+                _deliveryErrors.tryEmit("Metadata mismatch for ${delivery.eventId} (win=${m.windowId}, gen=${m.connectionGeneration}, epoch=${m.streamEpoch})")
+                return@attachAuthoritativeConsumer DeliveryTerminalOutcome.REJECTED
+            }
+
             val link = deviceRepository.linkState.value
             if (link.providerType != DeviceProviderType.REAL_BLE ||
                 link.phase != DeviceConnectionState.CONNECTED ||
                 link.connectionGeneration != ctx.connectionGeneration
             ) {
-                return@attachAuthoritativeConsumer false
+                return@attachAuthoritativeConsumer DeliveryTerminalOutcome.REJECTED
             }
+
+            val consumer = synchronized(consumerLock) { activeConsumer }
+                ?: return@attachAuthoritativeConsumer DeliveryTerminalOutcome.RECOVERABLE_FAILURE
+            if (consumer.binding.ownerId != ctx.ownerId ||
+                consumer.binding.sessionId != ctx.sessionId ||
+                consumer.binding.exerciseId != ctx.exerciseId ||
+                consumer.binding.setIndex != ctx.setIndex ||
+                consumer.binding.windowId != ctx.windowId
+            ) {
+                _deliveryErrors.tryEmit("Consumer binding mismatch for ${delivery.eventId}")
+                return@attachAuthoritativeConsumer DeliveryTerminalOutcome.REJECTED
+            }
+
             val repEvent = DeviceRepEvent(
                 eventId = delivery.eventId,
                 providerType = DeviceProviderType.REAL_BLE,
-                connectionGeneration = ctx.connectionGeneration,
-                trackingWindowId = ctx.windowId,
-                classification = delivery.measurement.classification,
-                totalDurationMs = delivery.measurement.totalDurationMs,
-                concentricDurationMs = delivery.measurement.concentricDurationMs,
-                eccentricDurationMs = delivery.measurement.eccentricDurationMs,
-                angularRomDegrees = delivery.measurement.romDeg,
+                connectionGeneration = m.connectionGeneration,
+                trackingWindowId = m.windowId,
+                classification = m.classification,
+                totalDurationMs = m.totalDurationMs,
+                concentricDurationMs = m.concentricDurationMs,
+                eccentricDurationMs = m.eccentricDurationMs,
+                angularRomDegrees = m.romDeg,
                 linearRomCm = null,
-                peakAccelerationMetersPerSecondSquared = delivery.measurement.peakDynamicAccelMps2,
+                peakAccelerationMetersPerSecondSquared = m.peakDynamicAccelMps2,
                 origin = MeasurementOrigin.SENSOR_TELEMETRY,
-                streamEpoch = ctx.streamEpoch,
-                profileId = ctx.profileId,
-                profileVersion = ctx.profileVersion,
-                calibrationRevision = ctx.calibrationRevision,
-                recordedAtEpochMs = System.currentTimeMillis(),
+                streamEpoch = m.streamEpoch,
+                profileId = m.profileId,
+                profileVersion = m.profileVersion,
+                calibrationRevision = m.calibrationRevision,
+                recordedAtEpochMs = timeProviderMs(),
                 metricDefinition = METRIC_DEFINITION_PITCH_DEG_DYNAMIC_ACCEL_RESIDUAL,
             )
-            val pending = PendingCoordinatorRep(event = repEvent)
-            val enqueued = workoutRepChannel.trySend(pending).isSuccess ||
-                withTimeoutOrNull(1_000L) {
-                    workoutRepChannel.send(pending)
-                    true
-                } == true
-            if (!enqueued) {
-                pending.ack.complete(false)
-                _deliveryErrors.tryEmit("Coordinator workout queue full for ${delivery.eventId}")
-                return@attachAuthoritativeConsumer false
+            _diagnosticRepEvents.tryEmit(repEvent)
+
+            val outcome = withTimeoutOrNull(ackTimeoutMs) {
+                try {
+                    consumer.onDelivery(repEvent)
+                } catch (t: Throwable) {
+                    _deliveryErrors.tryEmit("Consumer threw on ${delivery.eventId}: ${t.message}")
+                    DeliveryTerminalOutcome.RECOVERABLE_FAILURE
+                }
+            } ?: DeliveryTerminalOutcome.TIMED_OUT
+
+            outcome
+        }
+    }
+
+    /**
+     * F03: Registers the single authoritative workout consumer bound to owner, session, exercise,
+     * set, and tracking window. Any prior consumer is superseded.
+     */
+    fun registerWorkoutConsumer(
+        binding: WorkoutConsumerBinding,
+        onDelivery: suspend (DeviceRepEvent) -> DeliveryTerminalOutcome,
+    ) {
+        synchronized(consumerLock) {
+            activeConsumer = RegisteredConsumer(binding = binding, onDelivery = onDelivery)
+        }
+    }
+
+    /**
+     * F03: Unregisters only if [consumerId] (and optional [expectedWindowId]) still owns registration.
+     */
+    fun unregisterWorkoutConsumer(consumerId: String, expectedWindowId: String? = null) {
+        synchronized(consumerLock) {
+            val cur = activeConsumer ?: return
+            if (cur.binding.consumerId == consumerId &&
+                (expectedWindowId == null || cur.binding.windowId == expectedWindowId)
+            ) {
+                activeConsumer = null
             }
-            val accepted = withTimeoutOrNull(ackTimeoutMs) { pending.ack.await() } ?: false
-            if (!accepted) {
-                pending.ack.complete(false)
-                _deliveryErrors.tryEmit("Workout consumer did not acknowledge ${delivery.eventId}")
-            }
-            accepted
         }
     }
 
@@ -238,9 +324,23 @@ class PhysicalMeasurementCoordinator(
         if (diag.streamState != ImuStreamState.STREAMING) {
             return PhysicalReadinessResult.DeviceNotReady("Waiting for active IMU stream (STREAMING) before tracking.")
         }
+        // F13: Require actual non-null fresh eligible sensor sample
         val latestSample = diag.latestImuSample
-        if (latestSample != null && (latestSample.quality.rawMode || !latestSample.quality.gyroCalApplied)) {
-            return PhysicalReadinessResult.DeviceNotReady("Latest IMU samples are uncompensated; complete gyro calibration.")
+            ?: return PhysicalReadinessResult.DeviceNotReady("Waiting for fresh compensated IMU samples before tracking.")
+        if (latestSample.connectionGeneration != link.connectionGeneration) {
+            return PhysicalReadinessResult.DeviceNotReady("Waiting for sample from current BLE connection.")
+        }
+        if (latestSample.quality.imuError ||
+            latestSample.quality.saturated ||
+            latestSample.quality.conservativeTransition ||
+            latestSample.quality.rawMode ||
+            !latestSample.quality.gyroCalApplied
+        ) {
+            return PhysicalReadinessResult.DeviceNotReady("Latest IMU samples are uncompensated or in an unsafe transition.")
+        }
+        val lastRxMs = diag.lastReceivedTimestampMs
+        if (lastRxMs != null && (timeProviderMs() - lastRxMs) > maxSampleStalenessMs) {
+            return PhysicalReadinessResult.DeviceNotReady("IMU sample stream is stale; waiting for fresh packets.")
         }
 
         val fwSig = "PULSE_IMU_V1|whoAmI=${status.whoAmI}"
@@ -275,14 +375,15 @@ class PhysicalMeasurementCoordinator(
         return PhysicalReadinessResult.Ready(entry, profile, record)
     }
 
+    /**
+     * F14: Production callers cannot override validated [ExerciseMotionProfile] or [ScopedCalibrationRecord].
+     */
     suspend fun startSetWindow(
         ownerId: String,
         sessionId: String,
         exerciseId: String,
         sourceExerciseId: String,
         setIndex: Int,
-        profile: ExerciseMotionProfile? = null,
-        calibration: ScopedCalibrationRecord? = null,
     ): StartWindowResult = mutex.withLock {
         val readiness = resolveReadiness(ownerId, sourceExerciseId)
         if (readiness !is PhysicalReadinessResult.Ready) {
@@ -294,8 +395,8 @@ class PhysicalMeasurementCoordinator(
             }
             return@withLock StartWindowResult.Failed(reason)
         }
-        val activeProfile = profile ?: readiness.profile
-        val activeCal = calibration ?: readiness.calibration
+        val activeProfile = readiness.profile
+        val activeCal = readiness.calibration
 
         val diag = deviceRepository.diagnostics.value
         if (diag.streamState != ImuStreamState.STREAMING) {
@@ -310,10 +411,11 @@ class PhysicalMeasurementCoordinator(
         }
 
         chartJob?.cancel()
-        drainWorkoutQueue()
+        healthMonitorJob?.cancel()
         val link = deviceRepository.linkState.value
-        val streamEpoch = diag.latestImuSample?.streamEpoch ?: 0L
-        val boundaryTsUs = diag.latestSensorTimestampUs
+        val latestSample = diag.latestImuSample
+        val streamEpoch = latestSample?.streamEpoch ?: 0L
+        val boundaryTsUs = latestSample?.unwrappedTimestampUs ?: diag.latestSensorTimestampUs
         val newWindowId = "${sessionId}_${exerciseId}_${setIndex}_${UUID.randomUUID().toString().take(8)}_${windowCounter.incrementAndGet()}"
 
         deviceRepository.setActiveTrackingWindow(newWindowId)
@@ -331,7 +433,7 @@ class PhysicalMeasurementCoordinator(
             profileVersion = activeProfile.profileVersion,
             calibrationRevision = activeCal.calibrationRevision,
             origin = MeasurementOrigin.SENSOR_TELEMETRY,
-            startedAtMs = System.currentTimeMillis(),
+            startedAtMs = timeProviderMs(),
             startBoundaryTimestampUs = boundaryTsUs,
         )
         _activeContext.value = ctx
@@ -339,6 +441,7 @@ class PhysicalMeasurementCoordinator(
         val config = MotionProcessingConfig.forProfile(
             profile = activeProfile,
             requireGyroCalibratedForCounting = true,
+            allowRawModeSamples = false,
             coordinateTransform = SensorCoordinateTransform(
                 placement = activeCal.placement,
                 mountingOrientation = activeCal.mountingOrientation,
@@ -365,41 +468,165 @@ class PhysicalMeasurementCoordinator(
             streamEpoch = streamEpoch,
             startBoundaryTimestampUs = boundaryTsUs,
         )
-        startChartSampler(activeProfile)
+        startChartSampler(newWindowId, activeProfile)
+        startHealthMonitor(ctx)
         StartWindowResult.Started(ctx)
     }
 
-    suspend fun finishSetWindow(expectedWindowId: String? = null) = mutex.withLock {
-        val current = _activeContext.value ?: return@withLock
-        if (expectedWindowId != null && current.windowId != expectedWindowId) return@withLock
+    /**
+     * F07: Explicit reconnection completion workflow. Awaits GATT connection, subscriptions,
+     * initial status, healthy IMU, fresh compensated samples, and valid calibration before
+     * initializing a new measurement window.
+     */
+    suspend fun awaitReconnectAndStartWindow(
+        ownerId: String,
+        sessionId: String,
+        exerciseId: String,
+        sourceExerciseId: String,
+        setIndex: Int,
+        timeoutMs: Long = 10_000L,
+    ): ReconnectWindowResult {
+        val readyOrCal = withTimeoutOrNull(timeoutMs) {
+            combine(
+                deviceRepository.linkState,
+                deviceRepository.deviceStatus,
+                deviceRepository.diagnostics,
+            ) { _, _, _ ->
+                resolveReadiness(ownerId, sourceExerciseId)
+            }.first { res ->
+                when (res) {
+                    is PhysicalReadinessResult.Ready,
+                    is PhysicalReadinessResult.CalibrationRequired,
+                    is PhysicalReadinessResult.UnsupportedExercise,
+                    -> true
+                    is PhysicalReadinessResult.DeviceNotReady -> {
+                        val phase = deviceRepository.linkState.value.phase
+                        phase == DeviceConnectionState.FAILED || phase == DeviceConnectionState.DISCONNECTED
+                    }
+                }
+            }
+        } ?: return ReconnectWindowResult.Failed("Timed out waiting for healthy compensated IMU stream after reconnect.")
+
+        return when (readyOrCal) {
+            is PhysicalReadinessResult.Ready -> {
+                when (val started = startSetWindow(ownerId, sessionId, exerciseId, sourceExerciseId, setIndex)) {
+                    is StartWindowResult.Started -> ReconnectWindowResult.Started(started.context)
+                    is StartWindowResult.Failed -> ReconnectWindowResult.Failed(started.reason)
+                }
+            }
+            is PhysicalReadinessResult.CalibrationRequired -> ReconnectWindowResult.CalibrationRequired(readyOrCal.reason)
+            is PhysicalReadinessResult.UnsupportedExercise -> ReconnectWindowResult.Failed(readyOrCal.reason)
+            is PhysicalReadinessResult.DeviceNotReady -> ReconnectWindowResult.Failed(readyOrCal.reason)
+        }
+    }
+
+    suspend fun finishSetWindow(expectedWindowId: String? = null): FinishSetWindowResult = mutex.withLock {
+        val current = _activeContext.value ?: return@withLock FinishSetWindowResult(allAcknowledged = true)
+        if (expectedWindowId != null && current.windowId != expectedWindowId) {
+            return@withLock FinishSetWindowResult(allAcknowledged = true)
+        }
+        healthMonitorJob?.cancel()
+        healthMonitorJob = null
         chartJob?.cancel()
         chartJob = null
-        pipelineAdapter.finishWindowAndAwaitPending(windowId = current.windowId, timeoutMs = 1_500L)
+
+        val report = pipelineAdapter.finishWindowAndAwaitPending(
+            windowId = current.windowId,
+            timeoutMs = ackTimeoutMs + 500L,
+        )
         _activeContext.value = null
         deviceRepository.setActiveTrackingWindow("")
-        _liveChartState.value = LiveMotionChartState(isPhysicalLiveActive = false, statusLabel = "Set finished")
+        _liveChartState.value = LiveMotionChartState(
+            windowId = current.windowId,
+            isPhysicalLiveActive = false,
+            statusLabel = "Set finished",
+        )
+        val failure = if (report.hasUnresolvedOrLostDeliveries) {
+            "Pending repetition acknowledgement did not complete cleanly (timedOut=${report.timedOutCount}, canceled=${report.canceledCount}, failed=${report.recoverableFailureCount})."
+        } else {
+            null
+        }
+        FinishSetWindowResult(
+            allAcknowledged = !report.hasUnresolvedOrLostDeliveries,
+            report = report,
+            failureReason = failure,
+        )
     }
 
     suspend fun cancelSetWindow(expectedWindowId: String? = null) = mutex.withLock {
         val current = _activeContext.value ?: return@withLock
         if (expectedWindowId != null && current.windowId != expectedWindowId) return@withLock
+        healthMonitorJob?.cancel()
+        healthMonitorJob = null
         chartJob?.cancel()
         chartJob = null
         _activeContext.value = null
         deviceRepository.setActiveTrackingWindow("")
         pipelineAdapter.cancelWindow()
-        drainWorkoutQueue()
-        _liveChartState.value = LiveMotionChartState(isPhysicalLiveActive = false, statusLabel = "Window canceled")
+        _liveChartState.value = LiveMotionChartState(
+            windowId = current.windowId,
+            isPhysicalLiveActive = false,
+            statusLabel = "Window canceled",
+        )
     }
 
-    private fun drainWorkoutQueue() {
-        while (true) {
-            val stale = workoutRepChannel.tryReceive().getOrNull() ?: break
-            stale.ack.complete(false)
+    private suspend fun suspendWindowForHealthLoss(windowId: String, reason: String) {
+        val didSuspend = mutex.withLock {
+            val current = _activeContext.value ?: return@withLock false
+            if (current.windowId != windowId) return@withLock false
+            healthMonitorJob?.cancel()
+            healthMonitorJob = null
+            chartJob?.cancel()
+            chartJob = null
+            _activeContext.value = null
+            deviceRepository.setActiveTrackingWindow("")
+            pipelineAdapter.stopWindow()
+            _liveChartState.value = _liveChartState.value.copy(
+                windowId = windowId,
+                isPhysicalLiveActive = false,
+                statusLabel = "Sensor paused: $reason",
+            )
+            true
+        }
+        if (didSuspend) {
+            _windowHealthEvents.tryEmit(WindowHealthEvent.Suspended(windowId, reason))
         }
     }
 
-    private fun startChartSampler(profile: ExerciseMotionProfile) {
+    private fun startHealthMonitor(ctx: TrackingWindowContext) {
+        healthMonitorJob?.cancel()
+        healthMonitorJob = scope.launch {
+            while (isActive) {
+                delay(250L)
+                val current = _activeContext.value ?: break
+                if (current.windowId != ctx.windowId) break
+                val link = deviceRepository.linkState.value
+                val status = deviceRepository.deviceStatus.value
+                val diag = deviceRepository.diagnostics.value
+                val failureReason = when {
+                    link.providerType != DeviceProviderType.REAL_BLE -> "Provider switched away from Real BLE"
+                    link.connectionGeneration != ctx.connectionGeneration -> "BLE connection generation changed"
+                    link.phase != DeviceConnectionState.CONNECTED -> "BLE link ${link.phase.name.lowercase()}"
+                    status == null || !status.imuOk || status.calMotionErr -> "IMU hardware fault"
+                    status.rawMode || diag.latestDeviceStatus?.rawMode == true -> "IMU entered RAW mode"
+                    diag.calibrationPhase != CalibrationPhase.CALIBRATED -> "Firmware gyro calibration lost"
+                    diag.streamState != ImuStreamState.STREAMING -> "IMU stream ${diag.streamState.name.lowercase()}"
+                    diag.latestImuSample != null && diag.latestImuSample!!.streamEpoch != ctx.streamEpoch ->
+                        "Stream epoch changed"
+                    diag.lastReceivedTimestampMs != null &&
+                        (timeProviderMs() - diag.lastReceivedTimestampMs!!) > maxSampleStalenessMs ->
+                        "Sensor stream stalled"
+                    else -> null
+                }
+                if (failureReason != null) {
+                    suspendWindowForHealthLoss(ctx.windowId, failureReason)
+                    break
+                }
+            }
+        }
+    }
+
+    private fun startChartSampler(windowId: String, profile: ExerciseMotionProfile) {
         val signalLabel = if (profile.placement.wireKey == "thigh") {
             "Thigh Pitch (°)"
         } else {
@@ -411,6 +638,7 @@ class PhysicalMeasurementCoordinator(
         var lastResets = pipelineAdapter.snapshot.value.discontinuityResets
 
         _liveChartState.value = LiveMotionChartState(
+            windowId = windowId,
             isPhysicalLiveActive = true,
             signalLabel = signalLabel,
             unitLabel = "deg",
@@ -421,6 +649,11 @@ class PhysicalMeasurementCoordinator(
         chartJob = scope.launch {
             while (isActive) {
                 delay(chartThrottleMs)
+                val activeCtx = _activeContext.value
+                if (activeCtx == null || activeCtx.windowId != windowId) {
+                    _liveChartState.value = _liveChartState.value.copy(isPhysicalLiveActive = false)
+                    break
+                }
                 val snap = pipelineAdapter.snapshot.value
                 val sample = snap.latestSample
                 if (sample != null && sample.timestampUs != lastTsUs) {
@@ -441,6 +674,7 @@ class PhysicalMeasurementCoordinator(
                         ),
                     )
                     _liveChartState.value = LiveMotionChartState(
+                        windowId = windowId,
                         isPhysicalLiveActive = true,
                         signalLabel = signalLabel,
                         unitLabel = "deg",

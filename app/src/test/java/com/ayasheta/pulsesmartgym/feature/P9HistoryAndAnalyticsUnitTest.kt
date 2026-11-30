@@ -79,6 +79,16 @@ class P9HistoryAndAnalyticsUnitTest {
 
     private val dispatcher = UnconfinedTestDispatcher()
     private val zone = ZoneId.of("UTC")
+    private val viewModelStore = androidx.lifecycle.ViewModelStore()
+
+    private fun <T : androidx.lifecycle.ViewModel> track(vm: T): T =
+        androidx.lifecycle.ViewModelProvider(
+            viewModelStore,
+            object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <M : androidx.lifecycle.ViewModel> create(modelClass: Class<M>): M = vm as M
+            },
+        )["vm_${System.nanoTime()}", vm::class.java]
 
     @Before
     fun setUp() {
@@ -87,6 +97,7 @@ class P9HistoryAndAnalyticsUnitTest {
 
     @After
     fun tearDown() {
+        viewModelStore.clear()
         Dispatchers.resetMain()
     }
 
@@ -219,7 +230,7 @@ class P9HistoryAndAnalyticsUnitTest {
         historyRepo.setSessions("user_a", listOf(compA, activeA))
 
         // HistoryViewModel shows user_a's completed session, then empties on user_b switch
-        val historyVm = WorkoutHistoryViewModel(authRepo, historyRepo, todayProvider = { LocalDate.of(2026, 10, 22) }, zoneProvider = { zone })
+        val historyVm = track(WorkoutHistoryViewModel(authRepo, historyRepo, todayProvider = { LocalDate.of(2026, 10, 22) }, zoneProvider = { zone }))
         val pop = withTimeout(5_000) { historyVm.uiState.first { it is WorkoutHistoryUiState.Populated } as WorkoutHistoryUiState.Populated }
         assertEquals("1 saved session", pop.savedSessionsHeadline)
 
@@ -228,23 +239,23 @@ class P9HistoryAndAnalyticsUnitTest {
 
         // SessionDetailsViewModel rejects ACTIVE session as Unavailable
         authRepo.switchUser("user_a")
-        val detailsActiveVm = SessionDetailsViewModel("sess_active", authRepo, historyRepo, prefsRepo)
+        val detailsActiveVm = track(SessionDetailsViewModel("sess_active", authRepo, historyRepo, prefsRepo))
         withTimeout(5_000) { detailsActiveVm.uiState.first { it is SessionDetailsUiState.Unavailable } }
 
         // TrainingProgressViewModel persists selectedWeekOffset in SavedStateHandle & updates KG/LBS
         val savedState = SavedStateHandle()
-        val progressVm1 = TrainingProgressViewModel(
+        val progressVm1 = track(TrainingProgressViewModel(
             authRepo, historyRepo, profileRepo, prefsRepo, savedState,
             todayProvider = { LocalDate.of(2026, 10, 22) }, zoneProvider = { zone },
-        )
+        ))
         withTimeout(5_000) { progressVm1.uiState.first { it is TrainingProgressUiState.Populated } }
         progressVm1.selectWeekOffset(1)
         prefsRepo.updatePreferredWeightUnit(WeightUnit.LBS)
 
-        val progressVm2 = TrainingProgressViewModel(
+        val progressVm2 = track(TrainingProgressViewModel(
             authRepo, historyRepo, profileRepo, prefsRepo, savedState,
             todayProvider = { LocalDate.of(2026, 10, 22) }, zoneProvider = { zone },
-        )
+        ))
         val restored = withTimeout(5_000) { progressVm2.uiState.first { it is TrainingProgressUiState.Populated } as TrainingProgressUiState.Populated }
         assertEquals(1, restored.selectedWeekOffset)
         assertTrue(restored.personalRecords.single().weightLabel.contains("lbs"))
@@ -508,9 +519,9 @@ class P9HistoryAndAnalyticsUnitTest {
         val sB = session("sb_1", SessionStatus.COMPLETED, t1, t1 + 300_000L, setCount = 1, fullReps = 5, loadKg = 40.0)
         historyRepo.setSessions("user_b", listOf(sB))
 
-        val historyVm = WorkoutHistoryViewModel(auth, historyRepo, { LocalDate.of(2026, 10, 24) }, { ZoneId.of("UTC") })
-        val progressVm = TrainingProgressViewModel(auth, historyRepo, profileRepo, prefsRepo, SavedStateHandle(), { LocalDate.of(2026, 10, 24) }, { ZoneId.of("UTC") })
-        val detailsVm = SessionDetailsViewModel("sa_1", auth, historyRepo, prefsRepo, { LocalDate.of(2026, 10, 24) }, { ZoneId.of("UTC") })
+        val historyVm = track(WorkoutHistoryViewModel(auth, historyRepo, { LocalDate.of(2026, 10, 24) }, { ZoneId.of("UTC") }))
+        val progressVm = track(TrainingProgressViewModel(auth, historyRepo, profileRepo, prefsRepo, SavedStateHandle(), { LocalDate.of(2026, 10, 24) }, { ZoneId.of("UTC") }))
+        val detailsVm = track(SessionDetailsViewModel("sa_1", auth, historyRepo, prefsRepo, { LocalDate.of(2026, 10, 24) }, { ZoneId.of("UTC") }))
         yield()
 
         val histA = historyVm.uiState.value as WorkoutHistoryUiState.Populated

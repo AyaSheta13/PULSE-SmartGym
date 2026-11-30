@@ -206,18 +206,16 @@ class PulseMotionProcessingEngine(
             )
             return events
         }
-        if (!config.allowRawModeSamples && sample.quality.rawMode && !sample.quality.gyroCalApplied && !calibration.isGyroCalibrated) {
+        if (sample.quality.conservativeTransition && !config.allowRawModeSamples) {
+            rejectUnsafeSample(events, MeasurementEligibility.SENSOR_FAULT, "Conservative mode-transition sample rejected")
+            return events
+        }
+        if (!config.allowRawModeSamples && sample.quality.rawMode) {
             rejectUnsafeSample(events, MeasurementEligibility.RAW_UNCOMPENSATED, "Uncompensated raw mode sample")
             return events
         }
-        if (config.requireGyroCalibratedForCounting && !sample.quality.gyroCalApplied && !calibration.isGyroCalibrated) {
-            rejectedSamples++
-            measurementEligibility = MeasurementEligibility.CALIBRATION_REQUIRED
-            lastRejectionReason = "Gyroscope calibration required"
-            if (fsm.invalidateActiveAttempt()) {
-                events.add(MeasurementEngineEvent.AttemptRejected("Calibration required", null))
-            }
-            publishSnapshot()
+        if (config.requireGyroCalibratedForCounting && (!sample.quality.gyroCalApplied || !calibration.isGyroCalibrated)) {
+            rejectUnsafeSample(events, MeasurementEligibility.CALIBRATION_REQUIRED, "Gyroscope calibration required")
             return events
         }
 

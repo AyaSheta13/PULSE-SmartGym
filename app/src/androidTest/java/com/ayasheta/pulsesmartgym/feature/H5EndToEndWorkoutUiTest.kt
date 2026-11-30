@@ -140,6 +140,21 @@ class H5EndToEndWorkoutUiTest {
                     deviceRepo.linkState.first { it.phase == DeviceConnectionState.CONNECTED }
                 }
 
+                // F13: Emit initial stationary compensated IMU sample so readiness sees a live stream
+                rawTransport.emit(
+                    BleTransportEvent.NotificationReceived(
+                        BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
+                        encodeBatch(
+                            seq = 0,
+                            batch = listOf(
+                                doubleArrayOf(500_000.0, 0.0, 9.80665, 0.0),
+                                doubleArrayOf(510_000.0, 0.0, 9.80665, 0.0),
+                            ),
+                        ),
+                        connectionToken = 1L,
+                    ),
+                )
+
                 // Persist valid H4 calibration for ex_bicep_curl
                 base.calibrationRepository.saveValidCalibration(
                     ScopedCalibrationRecord(
@@ -192,6 +207,24 @@ class H5EndToEndWorkoutUiTest {
                 }.getOrDefault(false)
             }
 
+            // Refresh sample freshness immediately before Start Set (F13 staleness guard)
+            runBlocking {
+                rawTransport.emit(
+                    BleTransportEvent.NotificationReceived(
+                        BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
+                        encodeBatch(
+                            seq = 1,
+                            batch = listOf(
+                                doubleArrayOf(520_000.0, 0.0, 9.80665, 0.0),
+                                doubleArrayOf(530_000.0, 0.0, 9.80665, 0.0),
+                            ),
+                        ),
+                        connectionToken = 1L,
+                    ),
+                )
+                kotlinx.coroutines.delay(30)
+            }
+
             // Start set and wait for physical tracking window to become active
             composeRule.onNodeWithTag("button_set_execution_primary").performClick()
             composeRule.waitUntil(5_000) {
@@ -206,7 +239,7 @@ class H5EndToEndWorkoutUiTest {
                     rawTransport.emit(
                         BleTransportEvent.NotificationReceived(
                             BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
-                            encodeBatch(idx, batch),
+                            encodeBatch(idx + 2, batch),
                             connectionToken = 1L,
                         ),
                     )
@@ -264,7 +297,7 @@ class H5EndToEndWorkoutUiTest {
 
     private fun encodeBatch(seq: Int, batch: List<DoubleArray>): ByteArray {
         val buf = ByteBuffer.allocate(8 + batch.size * 14).order(ByteOrder.LITTLE_ENDIAN)
-        buf.put(0x81.toByte()); buf.put(batch.size.toByte()); buf.putShort(seq.toShort())
+        buf.put(0x89.toByte()); buf.put(batch.size.toByte()); buf.putShort(seq.toShort())
         val t0 = batch.first()[0].toLong()
         buf.putInt(t0.toInt())
         batch.forEach { row ->

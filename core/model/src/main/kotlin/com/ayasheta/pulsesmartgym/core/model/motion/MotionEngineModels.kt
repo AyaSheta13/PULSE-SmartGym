@@ -280,6 +280,7 @@ data class MotionProcessingConfig(
         fun forProfile(
             profile: ExerciseMotionProfile,
             requireGyroCalibratedForCounting: Boolean = true,
+            allowRawModeSamples: Boolean = false,
             coordinateTransform: SensorCoordinateTransform = SensorCoordinateTransform(placement = profile.placement),
             warmupSamples: Int = 10,
             configRevision: Long = 1L,
@@ -288,6 +289,7 @@ data class MotionProcessingConfig(
             peakMinDistanceSec = profile.peakMinDistanceSec,
             peakMinHeightDeg = -1e9f, // baseline-relative peak height unless calibrated
             requireGyroCalibratedForCounting = requireGyroCalibratedForCounting,
+            allowRawModeSamples = allowRawModeSamples,
             warmupSamples = warmupSamples,
             exerciseProfile = profile,
             coordinateTransform = coordinateTransform,

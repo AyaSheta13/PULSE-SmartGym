@@ -39,6 +39,7 @@ class PulseImuStreamTracker {
     private var discontinuityPending: Boolean = false
     private var transitionGracePacketsRemaining: Int = 0
 
+    @Synchronized
     fun onNewConnectionGeneration(generation: Long) {
         connectionGeneration = generation
         streamEpoch = 1L
@@ -53,6 +54,7 @@ class PulseImuStreamTracker {
      * Called ONLY after an `RST` command is confirmed by device status (or acknowledged),
      * never before write confirmation and never on local UI diagnostics counter clear.
      */
+    @Synchronized
     fun confirmSequenceReset(expectedGeneration: Long) {
         if (expectedGeneration != connectionGeneration) return
         streamEpoch += 1L
@@ -61,10 +63,12 @@ class PulseImuStreamTracker {
         transitionGracePacketsRemaining = 2
     }
 
+    @Synchronized
     fun markExternalDiscontinuity() {
         discontinuityPending = true
     }
 
+    @Synchronized
     fun markModeTransition() {
         transitionGracePacketsRemaining = 2
     }
@@ -73,6 +77,7 @@ class PulseImuStreamTracker {
      * Inspects a [DecodedPulseImuPacket.ControlStatus] for firmware reboot (uptime drop) or
      * uptime rollover. Returns `true` if a firmware reboot was detected.
      */
+    @Synchronized
     fun onStatusObserved(uptimeMs: Long): Boolean {
         val prevUptime = lastUptimeMs
         lastUptimeMs = uptimeMs
@@ -91,6 +96,7 @@ class PulseImuStreamTracker {
         return false
     }
 
+    @Synchronized
     fun trackPacket(packet: DecodedPulseImuPacket.ImuData): PacketTrackingResult {
         val seq = packet.sequenceNumber and 0xFFFF
         var isDuplicate = false

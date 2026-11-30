@@ -123,6 +123,7 @@ open class PulseDataContainer(
             transport = AndroidBleTransport(appContext),
             initialConfig = BleProtocolConfig.pulseImuV1Config(),
             captureWriter = PulseCaptureWriter(File(appContext.filesDir, "ble_captures")),
+            allowZeroTokenCompatibility = false,
         )
     }
 

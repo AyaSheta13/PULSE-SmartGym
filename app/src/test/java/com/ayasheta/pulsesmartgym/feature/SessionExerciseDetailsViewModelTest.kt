@@ -42,6 +42,16 @@ import org.junit.Test
 class SessionExerciseDetailsViewModelTest {
 
     private val mainThreadSurrogate = newSingleThreadContext("SessionExerciseDetailsTest")
+    private val viewModelStore = androidx.lifecycle.ViewModelStore()
+
+    private fun <T : androidx.lifecycle.ViewModel> track(vm: T): T =
+        androidx.lifecycle.ViewModelProvider(
+            viewModelStore,
+            object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <M : androidx.lifecycle.ViewModel> create(modelClass: Class<M>): M = vm as M
+            },
+        )["vm_${System.nanoTime()}", vm::class.java]
 
     @Before
     fun setUp() {
@@ -50,6 +60,7 @@ class SessionExerciseDetailsViewModelTest {
 
     @After
     fun tearDown() {
+        viewModelStore.clear()
         Dispatchers.resetMain()
         mainThreadSurrogate.close()
     }
@@ -96,8 +107,8 @@ class SessionExerciseDetailsViewModelTest {
         )
         sessionRepo.putSession(session)
 
-        val vm1 = SessionExerciseDetailsViewModel("sess_1", "se_1", authRepo, sessionRepo, exerciseRepo)
-        val vm2 = SessionExerciseDetailsViewModel("sess_1", "se_2", authRepo, sessionRepo, exerciseRepo)
+        val vm1 = track(SessionExerciseDetailsViewModel("sess_1", "se_1", authRepo, sessionRepo, exerciseRepo))
+        val vm2 = track(SessionExerciseDetailsViewModel("sess_1", "se_2", authRepo, sessionRepo, exerciseRepo))
 
         val state1 = vm1.uiState.first { it !is ExerciseDetailsUiState.Loading } as ExerciseDetailsUiState.Loaded
         val state2 = vm2.uiState.first { it !is ExerciseDetailsUiState.Loading } as ExerciseDetailsUiState.Loaded
@@ -143,11 +154,11 @@ class SessionExerciseDetailsViewModelTest {
             ),
         )
 
-        val wrongOwnerVm = SessionExerciseDetailsViewModel("sess_iso", "se_1", owner2Auth, genuineSessionRepo, exerciseRepo)
+        val wrongOwnerVm = track(SessionExerciseDetailsViewModel("sess_iso", "se_1", owner2Auth, genuineSessionRepo, exerciseRepo))
         val wrongOwnerState = wrongOwnerVm.uiState.first { it !is ExerciseDetailsUiState.Loading }
         assertTrue(wrongOwnerState is ExerciseDetailsUiState.NotFound)
 
-        val simulatorVm = SessionExerciseDetailsViewModel("sess_iso", "se_1", owner1Auth, simulatorSessionRepo, exerciseRepo)
+        val simulatorVm = track(SessionExerciseDetailsViewModel("sess_iso", "se_1", owner1Auth, simulatorSessionRepo, exerciseRepo))
         val simulatorState = simulatorVm.uiState.first { it !is ExerciseDetailsUiState.Loading }
         assertTrue(simulatorState is ExerciseDetailsUiState.NotFound)
     }
@@ -183,7 +194,7 @@ class SessionExerciseDetailsViewModelTest {
             ),
         )
 
-        val vm = SessionExerciseDetailsViewModel("sess_custom", "se_custom", authRepo, sessionRepo, exerciseRepo)
+        val vm = track(SessionExerciseDetailsViewModel("sess_custom", "se_custom", authRepo, sessionRepo, exerciseRepo))
         val state = vm.uiState.first { it !is ExerciseDetailsUiState.Loading } as ExerciseDetailsUiState.Loaded
         assertEquals("Landmine Rotational Press", state.name)
         assertTrue(state.guide.instructions.isNotEmpty())

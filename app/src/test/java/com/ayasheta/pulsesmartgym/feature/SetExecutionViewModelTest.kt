@@ -60,6 +60,16 @@ import org.junit.Test
 class SetExecutionViewModelTest {
 
     private lateinit var mainThreadSurrogate: kotlinx.coroutines.ExecutorCoroutineDispatcher
+    private val viewModelStore = androidx.lifecycle.ViewModelStore()
+
+    private fun <T : androidx.lifecycle.ViewModel> track(vm: T): T =
+        androidx.lifecycle.ViewModelProvider(
+            viewModelStore,
+            object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <M : androidx.lifecycle.ViewModel> create(modelClass: Class<M>): M = vm as M
+            },
+        )["vm_${System.nanoTime()}", vm::class.java]
 
     @Before
     fun setUp() {
@@ -69,6 +79,7 @@ class SetExecutionViewModelTest {
 
     @After
     fun tearDown() {
+        viewModelStore.clear()
         Dispatchers.resetMain()
         mainThreadSurrogate.close()
     }

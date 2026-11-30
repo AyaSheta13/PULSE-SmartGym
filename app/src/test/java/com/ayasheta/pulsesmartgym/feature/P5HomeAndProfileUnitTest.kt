@@ -72,6 +72,16 @@ import java.time.ZonedDateTime
 class P5HomeAndProfileUnitTest {
 
     private lateinit var mainThreadSurrogate: kotlinx.coroutines.ExecutorCoroutineDispatcher
+    private val viewModelStore = androidx.lifecycle.ViewModelStore()
+
+    private fun <T : androidx.lifecycle.ViewModel> track(vm: T): T =
+        androidx.lifecycle.ViewModelProvider(
+            viewModelStore,
+            object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <M : androidx.lifecycle.ViewModel> create(modelClass: Class<M>): M = vm as M
+            },
+        )["vm_${System.nanoTime()}", vm::class.java]
 
     @Before
     fun setUp() {
@@ -81,6 +91,7 @@ class P5HomeAndProfileUnitTest {
 
     @After
     fun tearDown() {
+        viewModelStore.clear()
         Dispatchers.resetMain()
         mainThreadSurrogate.close()
     }
@@ -177,7 +188,7 @@ class P5HomeAndProfileUnitTest {
             zoneIdProvider = { ZoneId.of("UTC") },
             dateProvider = { LocalDate.of(2026, 11, 25) },
             timeProvider = { LocalTime.of(9, 0) },
-        )
+        ).also { track(it) }
         val collectJob = launch { vm.uiState.collect {} }
 
         val noPlansState = awaitHomeLoaded(vm) { it.ownerId == "user_a" && it.isNoPlansEmptyState }
@@ -231,7 +242,7 @@ class P5HomeAndProfileUnitTest {
         profiles.seed(sampleProfile("guest_123", "Guest Runner", weeklyWorkouts = 4, age = 31))
         profiles.seed(sampleProfile("owner_b", "Other User", weeklyWorkouts = 5, age = 40))
 
-        val profileVm = ProfileViewModel(auth, profiles, prefs)
+        val profileVm = track(ProfileViewModel(auth, profiles, prefs))
         val pJob = launch { profileVm.uiState.collect {} }
 
         val loaded = withTimeout(2_000) {

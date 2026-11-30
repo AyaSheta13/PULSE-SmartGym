@@ -10,7 +10,7 @@
 2. **Release Signing Credentials Not Configured**:
    - `app-release-unsigned.apk` and `app-release.aab` require signing with an authorized production keystore outside the repository.
 3. **Local-Only Authentication**:
-   - Accounts and sessions are stored locally in Room/DataStore (salted SHA-256); there is no cloud sync or remote password recovery backend.
+   - Accounts and sessions are stored locally in Room/DataStore using salted `PBKDF2WithHmacSHA256` (`PasswordHasher.kt`); there is no cloud sync or remote password recovery backend.
 4. **Live Performance Waveform Scope**:
    - `LivePerformanceWaveformCard` supports **live 20 Hz IMU time-series rendering** (with `null` gap breaks across discontinuities and connection loss) during active `GENUINE` physical sets, and falls back to **per-repetition summary telemetry** (`Linear ROM cm`, `Angular ROM °`, `Peak Accel m/s²`, or `Rep Duration s`) for Demo/legacy/manual-fallback sets.
 5. **Accessibility Walkthrough**:

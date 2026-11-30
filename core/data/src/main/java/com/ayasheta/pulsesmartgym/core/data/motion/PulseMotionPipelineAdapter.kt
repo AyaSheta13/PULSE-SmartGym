@@ -25,15 +25,43 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+enum class DeliveryTerminalOutcome {
+    ACCEPTED,
+    REJECTED,
+    CANCELED,
+    TIMED_OUT,
+    RECOVERABLE_FAILURE,
+}
+
+data class FinishWindowReport(
+    val snapshot: MotionEngineSnapshot,
+    val allAcknowledged: Boolean,
+    val timedOutCount: Int,
+    val rejectedCount: Int,
+    val canceledCount: Int,
+    val recoverableFailureCount: Int,
+    val outcomes: Map<String, DeliveryTerminalOutcome>,
+) {
+    val hasUnresolvedOrLostDeliveries: Boolean
+        get() = timedOutCount > 0 || canceledCount > 0 || recoverableFailureCount > 0
+}
+
+data class WindowInvalidationEvent(
+    val windowId: String,
+    val reason: String,
+)
 
 /**
  * Single-owner, serialized motion-processing pipeline adapter.
  *
  * - Serializes all lifecycle & sample-processing mutations onto [engineDispatcher].
  * - Uses a bounded [Channel] (capacity = 64) for workout-critical [PendingRepDelivery] events
- *   with explicit single-consumer acknowledgement and window-boundary isolation.
+ *   with explicit single-consumer terminal acknowledgement and window-boundary isolation.
+ * - Enforces stream-epoch and connection-generation pinning for the active window.
  * - Separates high-frequency diagnostic [events] from durable repetition deliveries.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -47,10 +75,12 @@ class PulseMotionPipelineAdapter(
         val eventId: String,
         val windowId: String,
         val measurement: RepetitionMeasurement,
-        val ack: CompletableDeferred<Boolean> = CompletableDeferred(),
+        val ack: CompletableDeferred<DeliveryTerminalOutcome> = CompletableDeferred(),
     )
 
-    private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]) + engineDispatcher)
+    private val scope = CoroutineScope(
+        parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]) + engineDispatcher,
+    )
     private val windowSeq = AtomicLong(0L)
     private val eventSeq = AtomicLong(0L)
 
@@ -63,8 +93,11 @@ class PulseMotionPipelineAdapter(
     )
     val events: Flow<MeasurementEngineEvent> = _events.asSharedFlow()
 
-    private val _deliveryErrors = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    private val _deliveryErrors = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val deliveryErrors: Flow<String> = _deliveryErrors.asSharedFlow()
+
+    private val _windowInvalidatedEvents = MutableSharedFlow<WindowInvalidationEvent>(extraBufferCapacity = 16)
+    val windowInvalidatedEvents: Flow<WindowInvalidationEvent> = _windowInvalidatedEvents.asSharedFlow()
 
     private var repChannel = Channel<PendingRepDelivery>(
         capacity = REP_DELIVERY_CAPACITY,
@@ -72,12 +105,14 @@ class PulseMotionPipelineAdapter(
     )
     private val consumerRegistered = AtomicBoolean(false)
     private val pendingDeliveries = java.util.Collections.synchronizedList(mutableListOf<PendingRepDelivery>())
+    private val recordedWindowOutcomes = java.util.concurrent.ConcurrentHashMap<String, MutableMap<String, DeliveryTerminalOutcome>>()
 
     val snapshot: StateFlow<MotionEngineSnapshot> get() = engine.snapshot
 
     private var collectionJob: Job? = null
     private var activeWindowId: String = ""
     private var activeGeneration: Long = 0L
+    private var activeStreamEpoch: Long = 0L
 
     /**
      * Registers the single authoritative workout consumer for repetition deliveries.
@@ -85,7 +120,7 @@ class PulseMotionPipelineAdapter(
      */
     fun attachAuthoritativeConsumer(
         consumerScope: CoroutineScope,
-        onRepDelivered: suspend (PendingRepDelivery) -> Boolean,
+        onRepDelivered: suspend (PendingRepDelivery) -> DeliveryTerminalOutcome,
     ): Job {
         check(consumerRegistered.compareAndSet(false, true)) {
             "Only one authoritative repetition consumer may be attached at a time"
@@ -94,16 +129,19 @@ class PulseMotionPipelineAdapter(
             try {
                 while (true) {
                     val delivery = repChannel.receive()
-                    val ok = try {
+                    val outcome = try {
                         onRepDelivered(delivery)
                     } catch (t: Throwable) {
                         _deliveryErrors.tryEmit("Rep delivery failed for ${delivery.eventId}: ${t.message}")
-                        false
+                        DeliveryTerminalOutcome.RECOVERABLE_FAILURE
                     }
-                    delivery.ack.complete(ok)
+                    // Complete only if not already timed out / canceled by finishWindowAndAwaitPending
+                    delivery.ack.complete(outcome)
+                    recordedWindowOutcomes
+                        .computeIfAbsent(delivery.windowId) { java.util.Collections.synchronizedMap(LinkedHashMap()) }[delivery.eventId] = outcome
                     pendingDeliveries.remove(delivery)
-                    if (!ok) {
-                        _deliveryErrors.tryEmit("Rep delivery unacknowledged for ${delivery.eventId}")
+                    if (outcome != DeliveryTerminalOutcome.ACCEPTED) {
+                        _deliveryErrors.tryEmit("Rep delivery ${outcome.name} for ${delivery.eventId}")
                     }
                 }
             } finally {
@@ -122,7 +160,7 @@ class PulseMotionPipelineAdapter(
             }
             while (true) {
                 val delivery = repChannel.receive()
-                delivery.ack.complete(true)
+                delivery.ack.complete(DeliveryTerminalOutcome.ACCEPTED)
                 pendingDeliveries.remove(delivery)
                 emit(MeasurementEngineEvent.RepCompleted(delivery.measurement))
             }
@@ -132,17 +170,21 @@ class PulseMotionPipelineAdapter(
         config: MotionProcessingConfig = MotionProcessingConfig(),
         calibration: MotionCalibrationState = MotionCalibrationState(),
         windowId: String? = null,
-        streamEpoch: Long = 0L,
+        streamEpoch: Long? = null,
         startBoundaryTimestampUs: Long? = null,
     ): MotionEngineSnapshot = withContext(engineDispatcher) {
         stopCurrentWindowLocked(reason = "Replaced by new window")
         val requestedGen = deviceRepository.linkState.value.connectionGeneration
+        val resolvedEpoch = streamEpoch
+            ?: deviceRepository.diagnostics.value.latestImuSample?.streamEpoch
+            ?: if (requestedGen > 0L) 1L else 0L
         val newWindowId = windowId?.takeIf { it.isNotBlank() } ?: "win-${windowSeq.incrementAndGet()}"
 
         activeWindowId = newWindowId
         activeGeneration = requestedGen
+        activeStreamEpoch = resolvedEpoch
         engine.configure(config, calibration)
-        engine.startWindow(connectionGeneration = requestedGen, streamEpoch = streamEpoch, windowId = newWindowId)
+        engine.startWindow(connectionGeneration = requestedGen, streamEpoch = resolvedEpoch, windowId = newWindowId)
 
         collectionJob = scope.launch {
             launch {
@@ -155,12 +197,31 @@ class PulseMotionPipelineAdapter(
                         link.phase == DeviceConnectionState.FAILED
                     ) {
                         engine.stopWindow()
+                        _windowInvalidatedEvents.tryEmit(
+                            WindowInvalidationEvent(newWindowId, "Link state changed (${link.phase.name})"),
+                        )
                     }
                 }
             }
             deviceRepository.measurementInputs.collect { input ->
                 if (activeWindowId != newWindowId) return@collect
-                if (activeGeneration != 0L && input.connectionGeneration != activeGeneration) return@collect
+                if (activeGeneration != 0L && input.connectionGeneration != activeGeneration) {
+                    engine.stopWindow()
+                    _windowInvalidatedEvents.tryEmit(
+                        WindowInvalidationEvent(newWindowId, "Connection generation changed"),
+                    )
+                    return@collect
+                }
+                if (input.streamEpoch != activeStreamEpoch) {
+                    engine.stopWindow()
+                    _windowInvalidatedEvents.tryEmit(
+                        WindowInvalidationEvent(
+                            newWindowId,
+                            "Stream epoch changed (${activeStreamEpoch} -> ${input.streamEpoch})",
+                        ),
+                    )
+                    return@collect
+                }
                 if (input is ImuMeasurementInput.Sample &&
                     startBoundaryTimestampUs != null &&
                     input.sample.unwrappedTimestampUs <= startBoundaryTimestampUs
@@ -208,13 +269,16 @@ class PulseMotionPipelineAdapter(
     }
 
     /**
-     * Stops sample ingestion at the finish cutoff and awaits acknowledgement of all pending
-     * repetition deliveries belonging to [windowId] (up to [timeoutMs]) before returning.
+     * Stops sample ingestion at the finish cutoff and awaits terminal acknowledgement of all
+     * pending repetition deliveries belonging to [windowId] (up to [timeoutMs]).
+     *
+     * Any pending delivery not acknowledged within [timeoutMs] is atomically completed as
+     * [DeliveryTerminalOutcome.TIMED_OUT] so a late consumer cannot mutate a frozen ledger.
      */
     suspend fun finishWindowAndAwaitPending(
         windowId: String,
         timeoutMs: Long = 1_500L,
-    ): MotionEngineSnapshot {
+    ): FinishWindowReport {
         withContext(engineDispatcher) {
             stopCurrentWindowLocked(reason = "Window finished")
         }
@@ -222,14 +286,43 @@ class PulseMotionPipelineAdapter(
             pendingDeliveries.filter { it.windowId == windowId }.toList()
         }
         if (targets.isNotEmpty()) {
-            kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            withTimeoutOrNull(timeoutMs) {
                 targets.forEach { it.ack.await() }
+            }
+        }
+        val outcomes = LinkedHashMap<String, DeliveryTerminalOutcome>()
+        recordedWindowOutcomes.remove(windowId)?.let { outcomes.putAll(it) }
+        for (target in targets) {
+            target.ack.complete(DeliveryTerminalOutcome.TIMED_OUT)
+            @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+            val outcome = target.ack.getCompleted()
+            outcomes[target.eventId] = outcome
+        }
+        var timedOut = 0
+        var rejected = 0
+        var canceled = 0
+        var recoverable = 0
+        for (outcome in outcomes.values) {
+            when (outcome) {
+                DeliveryTerminalOutcome.ACCEPTED -> Unit
+                DeliveryTerminalOutcome.TIMED_OUT -> timedOut++
+                DeliveryTerminalOutcome.REJECTED -> rejected++
+                DeliveryTerminalOutcome.CANCELED -> canceled++
+                DeliveryTerminalOutcome.RECOVERABLE_FAILURE -> recoverable++
             }
         }
         synchronized(pendingDeliveries) {
             pendingDeliveries.removeAll { it.windowId == windowId }
         }
-        return engine.snapshot.value
+        return FinishWindowReport(
+            snapshot = engine.snapshot.value,
+            allAcknowledged = timedOut == 0 && rejected == 0 && canceled == 0 && recoverable == 0,
+            timedOutCount = timedOut,
+            rejectedCount = rejected,
+            canceledCount = canceled,
+            recoverableFailureCount = recoverable,
+            outcomes = outcomes,
+        )
     }
 
     suspend fun cancelWindow(): MotionEngineSnapshot = withContext(engineDispatcher) {
@@ -264,7 +357,6 @@ class PulseMotionPipelineAdapter(
         collectionJob = null
         activeWindowId = ""
         engine.stopWindow()
-        // Drain any stale unconsumed deliveries belonging to previous windows
         if (reason == "Window canceled" || reason == "Replaced by new window") {
             drainPendingRepQueue()
         }
@@ -273,11 +365,11 @@ class PulseMotionPipelineAdapter(
     private fun drainPendingRepQueue() {
         while (true) {
             val stale = repChannel.tryReceive().getOrNull() ?: break
-            stale.ack.complete(false)
+            stale.ack.complete(DeliveryTerminalOutcome.CANCELED)
             pendingDeliveries.remove(stale)
         }
         synchronized(pendingDeliveries) {
-            pendingDeliveries.forEach { it.ack.complete(false) }
+            pendingDeliveries.forEach { it.ack.complete(DeliveryTerminalOutcome.CANCELED) }
             pendingDeliveries.clear()
         }
     }
