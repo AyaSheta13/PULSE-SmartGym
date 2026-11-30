@@ -225,7 +225,7 @@ class H7_1FullCalibrateAndWorkoutE2ETest {
                 }
                 calVm.startBaselineCapture()
                 kotlinx.coroutines.withTimeout(6_000) {
-                    calVm.uiState.first { it.stage == CalibrationWorkflowStage.CALIBRATION_RESULT && it.savedRecord != null }
+                    calVm.uiState.first { it.stage == CalibrationWorkflowStage.CALIBRATION_SUMMARY && it.savedRecord != null }
                 }
                 responderJob.cancel()
                 captureJob.cancel()

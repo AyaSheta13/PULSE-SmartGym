@@ -435,27 +435,35 @@ class SetExecutionViewModel(
                                     DeviceConnectionState.DISCONNECTED -> PulseBluetoothChipStatus.DISCONNECTED
                                 }
 
-                                val modeLabel = when {
-                                    controls.isFallbackManual -> "Manual"
-                                    effectiveDeviceAssisted -> "Device Connected"
-                                    else -> "Manual"
-                                }
-
                                 val needsCalExerciseId = if (isGenuinePhysical) {
                                     (physicalReadiness as? PhysicalReadinessResult.CalibrationRequired)?.entry?.exerciseId
                                 } else {
                                     null
                                 }
 
+                                val modeLabel = when {
+                                    controls.isFallbackManual -> "Manual"
+                                    effectiveDeviceAssisted && executionEnvironment == ExecutionEnvironmentKind.DEMO ->
+                                        "Auto-Tracking (Demo)"
+                                    effectiveDeviceAssisted -> "Auto-Tracking"
+                                    isDeviceConnected && needsCalExerciseId != null -> "Manual · Calibration Needed"
+                                    else -> "Manual"
+                                }
+
                                 val compatibilityNotice = when {
                                     !isDeviceConnected && executionEnvironment == ExecutionEnvironmentKind.DEMO ->
-                                        "Smart Gym device is not connected. Manual counter mode will be used."
+                                        "Sensor is not connected. Manual counter mode will be used."
                                     isGenuinePhysical && physicalReadiness is PhysicalReadinessResult.CalibrationRequired ->
                                         physicalReadiness.reason
                                     isGenuinePhysical && physicalReadiness is PhysicalReadinessResult.UnsupportedExercise ->
                                         physicalReadiness.reason
                                     isGenuinePhysical && physicalReadiness is PhysicalReadinessResult.DeviceNotReady ->
                                         physicalReadiness.reason
+                                    effectiveDeviceAssisted &&
+                                        effectivePhase == SetExecutionPhase.InProgress &&
+                                        liveChart.points.size >= 25 &&
+                                        (controls.full + controls.partial) == 0 ->
+                                        "Live motion detected. Complete full range of motion or check sensor orientation if reps stay at 0."
                                     else -> null
                                 }
 

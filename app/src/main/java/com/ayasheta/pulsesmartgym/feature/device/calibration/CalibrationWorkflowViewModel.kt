@@ -40,8 +40,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 data class CalibrationWorkflowUiState(
-    val stage: CalibrationWorkflowStage = CalibrationWorkflowStage.DEVICE_READINESS,
+    val stage: CalibrationWorkflowStage = CalibrationWorkflowStage.CHOOSE_EXERCISE,
     val supportedExercises: List<PhysicalImuExerciseEntry> = PhysicalImuExerciseCatalog.supportedEntries(),
+    val readyExercises: List<PhysicalImuExerciseEntry> = PhysicalImuExerciseCatalog.readyEntries(),
+    val candidateExercises: List<PhysicalImuExerciseEntry> = PhysicalImuExerciseCatalog.candidateEntries(),
+    val manualExercises: List<PhysicalImuExerciseEntry> = PhysicalImuExerciseCatalog.manualOnlyEntries(),
     val selectedExerciseId: String = "ex_bicep_curl",
     val selectedMountingOrientation: MountingOrientation = MountingOrientation.IDENTITY,
     val isPhysicalBleConnected: Boolean = false,
@@ -117,8 +120,8 @@ class CalibrationWorkflowViewModel(
                 }
 
                 _uiState.update { cur ->
-                    val disconnectError = if (!physicalConnected && cur.stage != CalibrationWorkflowStage.DEVICE_READINESS) {
-                        "BLE connection lost during ${cur.stage.label}. Reconnect to continue."
+                    val disconnectError = if (!physicalConnected && cur.stage != CalibrationWorkflowStage.CHOOSE_EXERCISE) {
+                        "Sensor connection lost during ${cur.stage.label}. Reconnect to continue."
                     } else {
                         cur.readinessError
                     }
@@ -214,11 +217,11 @@ class CalibrationWorkflowViewModel(
         val state = _uiState.value
         val entry = state.selectedEntry
         val error = when {
-            !state.isPhysicalBleConnected -> "Connect a physical PULSE-IMU-01 pod first (Demo simulator is excluded from physical calibration)."
-            !state.isStatusValidated -> "Waiting for initial device status packet from PULSE-IMU-01."
-            !state.isImuHealthy -> "IMU hardware fault reported. Check pod before calibrating."
-            !state.isStreamFresh -> "Waiting for fresh valid sensor stream (STREAMING) before calibration."
-            entry?.profile == null -> "Selected exercise uses Manual mode and does not support automatic IMU tracking."
+            !state.isPhysicalBleConnected -> "Connect your PULSE sensor first to calibrate auto-tracking."
+            !state.isStatusValidated -> "Waiting for your sensor to finish connecting..."
+            !state.isImuHealthy -> "Sensor health check failed. Restart your sensor and try again."
+            !state.isStreamFresh -> "Waiting for live sensor data before starting calibration..."
+            entry?.profile == null -> "This exercise uses Manual Mode and does not need sensor calibration."
             else -> null
         }
         if (error != null) {
@@ -228,15 +231,21 @@ class CalibrationWorkflowViewModel(
         _uiState.update {
             it.copy(
                 readinessError = null,
-                stage = CalibrationWorkflowStage.SENSOR_PLACEMENT,
+                stage = CalibrationWorkflowStage.MOUNT_SENSOR,
             )
+        }
+    }
+
+    fun proceedToOrientation() {
+        _uiState.update {
+            it.copy(stage = CalibrationWorkflowStage.CHOOSE_ORIENTATION)
         }
     }
 
     fun proceedToFirmwareCalibration() {
         _uiState.update {
             it.copy(
-                stage = CalibrationWorkflowStage.FIRMWARE_GYRO_CAL,
+                stage = CalibrationWorkflowStage.FIRMWARE_CALIBRATION,
                 firmwareCalError = null,
             )
         }
@@ -260,7 +269,7 @@ class CalibrationWorkflowViewModel(
         val state = _uiState.value
         if (state.firmwareCalibrationPhase != CalibrationPhase.CALIBRATED) {
             _uiState.update {
-                it.copy(firmwareCalError = "Complete firmware gyro calibration (CALIBRATED) before capturing placement baseline.")
+                it.copy(firmwareCalError = "Tap Calibrate Sensor and wait for it to finish before continuing.")
             }
             return
         }
@@ -450,7 +459,7 @@ class CalibrationWorkflowViewModel(
                     baselineResult = result,
                     savedRecord = persisted,
                     isReadyForMeasurement = finalValid,
-                    stage = CalibrationWorkflowStage.CALIBRATION_RESULT,
+                    stage = CalibrationWorkflowStage.CALIBRATION_SUMMARY,
                 )
             }
         }
@@ -468,7 +477,7 @@ class CalibrationWorkflowViewModel(
                 baselineResult = null,
                 savedRecord = null,
                 isReadyForMeasurement = false,
-                stage = CalibrationWorkflowStage.CALIBRATION_RESULT,
+                stage = CalibrationWorkflowStage.CALIBRATION_SUMMARY,
             )
         }
     }
@@ -483,7 +492,7 @@ class CalibrationWorkflowViewModel(
         cancelBaselineCapture()
         _uiState.update {
             it.copy(
-                stage = CalibrationWorkflowStage.SENSOR_PLACEMENT,
+                stage = CalibrationWorkflowStage.MOUNT_SENSOR,
                 capturedSamples = 0,
                 qualityReport = null,
                 baselineResult = null,
@@ -496,11 +505,12 @@ class CalibrationWorkflowViewModel(
         cancelBaselineCapture()
         _uiState.update { cur ->
             val prev = when (cur.stage) {
-                CalibrationWorkflowStage.DEVICE_READINESS -> CalibrationWorkflowStage.DEVICE_READINESS
-                CalibrationWorkflowStage.SENSOR_PLACEMENT -> CalibrationWorkflowStage.DEVICE_READINESS
-                CalibrationWorkflowStage.FIRMWARE_GYRO_CAL -> CalibrationWorkflowStage.SENSOR_PLACEMENT
-                CalibrationWorkflowStage.BASELINE_CAPTURE -> CalibrationWorkflowStage.FIRMWARE_GYRO_CAL
-                CalibrationWorkflowStage.CALIBRATION_RESULT -> CalibrationWorkflowStage.BASELINE_CAPTURE
+                CalibrationWorkflowStage.CHOOSE_EXERCISE -> CalibrationWorkflowStage.CHOOSE_EXERCISE
+                CalibrationWorkflowStage.MOUNT_SENSOR -> CalibrationWorkflowStage.CHOOSE_EXERCISE
+                CalibrationWorkflowStage.CHOOSE_ORIENTATION -> CalibrationWorkflowStage.MOUNT_SENSOR
+                CalibrationWorkflowStage.FIRMWARE_CALIBRATION -> CalibrationWorkflowStage.CHOOSE_ORIENTATION
+                CalibrationWorkflowStage.BASELINE_CAPTURE -> CalibrationWorkflowStage.FIRMWARE_CALIBRATION
+                CalibrationWorkflowStage.CALIBRATION_SUMMARY -> CalibrationWorkflowStage.BASELINE_CAPTURE
             }
             cur.copy(stage = prev)
         }

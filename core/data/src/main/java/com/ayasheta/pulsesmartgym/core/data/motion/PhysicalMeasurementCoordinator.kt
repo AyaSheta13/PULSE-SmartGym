@@ -368,31 +368,31 @@ class PhysicalMeasurementCoordinator(
             link.connectionGeneration <= 0L ||
             deviceId.isNullOrBlank()
         ) {
-            return PhysicalReadinessResult.DeviceNotReady("Connect PULSE-IMU-01 via BLE to use automatic tracking.")
+            return PhysicalReadinessResult.DeviceNotReady("Connect your PULSE sensor to enable automatic tracking.")
         }
 
         val status = deviceRepository.deviceStatus.value
         val diag = deviceRepository.diagnostics.value
         if (status == null || !status.imuOk || status.calMotionErr) {
-            return PhysicalReadinessResult.DeviceNotReady("IMU hardware status is not healthy or not yet validated.")
+            return PhysicalReadinessResult.DeviceNotReady("Checking sensor health...")
         }
         if (status.rawMode || diag.latestDeviceStatus?.rawMode == true) {
-            return PhysicalReadinessResult.DeviceNotReady("IMU is in RAW mode; compensated gyro mode (RAW0) is required.")
+            return PhysicalReadinessResult.DeviceNotReady("Sensor needs calibration before auto-tracking.")
         }
         if (diag.calibrationPhase != CalibrationPhase.CALIBRATED) {
             return PhysicalReadinessResult.CalibrationRequired(
                 entry = entry,
-                reason = "Firmware gyroscope calibration required for ${entry.exerciseName}.",
+                reason = "Calibrate your sensor for ${entry.exerciseName} to enable automatic rep counting.",
             )
         }
         if (diag.streamState != ImuStreamState.STREAMING) {
-            return PhysicalReadinessResult.DeviceNotReady("Waiting for active IMU stream (STREAMING) before tracking.")
+            return PhysicalReadinessResult.DeviceNotReady("Waiting for live sensor stream...")
         }
         // F13: Require actual non-null fresh eligible sensor sample
         val latestSample = diag.latestImuSample
-            ?: return PhysicalReadinessResult.DeviceNotReady("Waiting for fresh compensated IMU samples before tracking.")
+            ?: return PhysicalReadinessResult.DeviceNotReady("Waiting for live sensor data...")
         if (latestSample.connectionGeneration != link.connectionGeneration) {
-            return PhysicalReadinessResult.DeviceNotReady("Waiting for sample from current BLE connection.")
+            return PhysicalReadinessResult.DeviceNotReady("Waiting for sample from current sensor connection...")
         }
         if (latestSample.quality.imuError ||
             latestSample.quality.saturated ||
@@ -400,11 +400,11 @@ class PhysicalMeasurementCoordinator(
             latestSample.quality.rawMode ||
             !latestSample.quality.gyroCalApplied
         ) {
-            return PhysicalReadinessResult.DeviceNotReady("Latest IMU samples are uncompensated or in an unsafe transition.")
+            return PhysicalReadinessResult.DeviceNotReady("Stabilizing sensor stream...")
         }
         val lastSampleRxMs = diag.lastSampleReceivedTimestampMs ?: diag.lastReceivedTimestampMs
         if (lastSampleRxMs != null && (timeProviderMs() - lastSampleRxMs) > maxSampleStalenessMs) {
-            return PhysicalReadinessResult.DeviceNotReady("IMU sample stream is stale; waiting for fresh packets.")
+            return PhysicalReadinessResult.DeviceNotReady("Sensor signal paused — waiting for fresh data...")
         }
 
         val fwSig = "PULSE_IMU_V1|whoAmI=${status.whoAmI}"

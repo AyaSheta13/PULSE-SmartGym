@@ -113,19 +113,26 @@ class H4CalibrationWorkflowUiTest {
 
             composeRule.waitUntil(5_000) {
                 runCatching {
-                    composeRule.onAllNodesWithText("PASS")[0].assertIsDisplayed()
-                    true
+                    vm.uiState.value.isPhysicalBleConnected &&
+                        vm.uiState.value.isStatusValidated &&
+                        vm.uiState.value.isImuHealthy &&
+                        vm.uiState.value.isStreamFresh
                 }.getOrDefault(false)
             }
-
-            // Select Squat and verify placement instructions
             composeRule.onNodeWithTag("cal_ex_ex_back_squat").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            saveCalScreenshot("cal_step1_choose_exercise")
             composeRule.onNodeWithTag("button_cal_next_placement").performScrollTo().performClick()
-            composeRule.onNodeWithText("Anterior/lateral mid-thigh").assertIsDisplayed()
+            composeRule.onNodeWithText("Front or outer mid-thigh").assertIsDisplayed()
+            saveCalScreenshot("cal_step2_mount_sensor")
+            composeRule.onNodeWithTag("button_cal_next_orientation").performScrollTo().performClick()
+            composeRule.onNodeWithTag("cal_orient_IDENTITY").performScrollTo().assertIsDisplayed()
+            saveCalScreenshot("cal_step3_choose_orientation")
 
-            // Confirm placement -> Firmware Gyro Cal
+            // Confirm orientation -> Firmware Gyro Cal
             composeRule.onNodeWithTag("button_cal_next_firmware").performScrollTo().performClick()
             composeRule.onNodeWithTag("button_cal_next_baseline").assertIsNotEnabled()
+            saveCalScreenshot("cal_step4_firmware_cal")
 
             // Send CAL and simulate firmware motion rejection first
             composeRule.onNodeWithTag("button_cal_send_ble_cal").performScrollTo().performClick()
@@ -199,13 +206,13 @@ class H4CalibrationWorkflowUiTest {
             try {
                 composeRule.waitUntil(5_000) {
                     runCatching {
-                        composeRule.onNodeWithTag("cal_result_status").assertTextContains("READY (CANDIDATE)")
+                        composeRule.onNodeWithTag("cal_result_status").assertTextContains("Ready")
                         true
                     }.getOrDefault(false)
                 }
             } catch (t: Throwable) {
                 throw AssertionError(
-                    "Timed out waiting for READY (CANDIDATE). Actual state: stage=${vm.uiState.value.stage}, " +
+                    "Timed out waiting for Ready. Actual state: stage=${vm.uiState.value.stage}, " +
                         "captured=${vm.uiState.value.capturedSamples}/${vm.uiState.value.targetSamples}, " +
                         "isCapturing=${vm.uiState.value.isCapturingBaseline}, " +
                         "isReady=${vm.uiState.value.isReadyForMeasurement}, " +
@@ -215,8 +222,20 @@ class H4CalibrationWorkflowUiTest {
                 )
             }
             composeRule.onNodeWithTag("button_cal_manual_fallback").assertIsDisplayed()
+            saveCalScreenshot("cal_step6_summary")
         } finally {
             isolated.close()
+        }
+    }
+
+    private fun saveCalScreenshot(name: String) {
+        val dir = java.io.File(
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null),
+            "h8a_screenshots",
+        ).apply { mkdirs() }
+        val bmp = androidx.test.runner.screenshot.Screenshot.capture().bitmap
+        java.io.File(dir, "$name.png").outputStream().use {
+            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
         }
     }
 

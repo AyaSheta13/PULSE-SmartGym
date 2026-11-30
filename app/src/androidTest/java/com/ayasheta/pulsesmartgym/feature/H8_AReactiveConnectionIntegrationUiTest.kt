@@ -155,7 +155,7 @@ class H8_AReactiveConnectionIntegrationUiTest {
             composeRule.waitUntil(4_000) {
                 runCatching {
                     composeRule.onNodeWithText("PULSE-IMU-01 Connected").assertIsDisplayed()
-                    composeRule.onNodeWithText("IMU healthy").assertIsDisplayed()
+                    composeRule.onNodeWithText("Healthy").assertIsDisplayed()
                     composeRule.onNodeWithTag("button_open_calibration_workflow").performScrollTo().assertIsDisplayed()
                     true
                 }.getOrDefault(false)
@@ -173,7 +173,7 @@ class H8_AReactiveConnectionIntegrationUiTest {
             }
             composeRule.waitUntil(4_000) {
                 runCatching {
-                    composeRule.onNodeWithText("Sensor fault").assertIsDisplayed()
+                    composeRule.onNodeWithText("Sensor check failed").assertIsDisplayed()
                     true
                 }.getOrDefault(false)
             }

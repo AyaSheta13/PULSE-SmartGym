@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -275,9 +276,9 @@ fun MyDeviceScreenContent(
                 ) {
                     BasicText(
                         text = if (link.isSimulated) {
-                            "Hardware Status (Prototype Demo Data)"
+                            "Device Status (Demo)"
                         } else {
-                            "Hardware Status"
+                            "Sensor Status"
                         },
                         style = PulseTheme.typography.cardTitle.copy(
                             fontSize = 15.sp,
@@ -287,13 +288,13 @@ fun MyDeviceScreenContent(
                     )
                     StatusRow("Active Device", link.selectedDevice?.name ?: "—")
                     StatusRow(
-                        "Connection Status",
-                        if (link.isSimulated) "Simulated Link Active" else "Connected (BLE GATT)",
+                        "Connection",
+                        if (link.isSimulated) "Demo Link Active" else "Connected",
                     )
                     if (link.capabilities.batteryTelemetry && link.batteryPercent != null) {
                         StatusRow(
-                            if (link.isSimulated) "Simulated Battery" else "Battery",
-                            if (link.isSimulated) "${link.batteryPercent}% • Sample Telemetry" else "${link.batteryPercent}%",
+                            "Battery",
+                            "${link.batteryPercent}%",
                             valueColor = Color(0xFF0A8F63),
                         )
                     }
@@ -301,47 +302,47 @@ fun MyDeviceScreenContent(
                         val diag = uiState.diagnostics
                         val status = uiState.deviceStatus
                         val imuHealthLabel = when {
-                            status == null || !diag.initialStatusValidated -> "Connected, waiting for sensor data"
-                            status.imuOk && !status.calMotionErr -> "IMU healthy"
-                            else -> "Sensor fault"
+                            status == null || !diag.initialStatusValidated -> "Checking sensor..."
+                            status.imuOk && !status.calMotionErr -> "Healthy"
+                            else -> "Sensor check failed"
                         }
                         val imuHealthColor = when {
                             status == null || !diag.initialStatusValidated -> Color(0xFFD97706)
                             status.imuOk && !status.calMotionErr -> Color(0xFF0A8F63)
                             else -> Color(0xFFDC2626)
                         }
-                        StatusRow("IMU Health", imuHealthLabel, valueColor = imuHealthColor)
+                        StatusRow("Sensor Health", imuHealthLabel, valueColor = imuHealthColor)
 
                         val streamLabel = when (diag.streamState) {
                             ImuStreamState.STREAMING -> when {
                                 diag.androidObservedSampleRateHz > 0.5 ->
-                                    "Streaming (${String.format(java.util.Locale.US, "%.1f", diag.androidObservedSampleRateHz)} Hz)"
-                                diag.latestImuSample != null -> "Streaming (Nominal 100 Hz)"
-                                else -> "Waiting for sensor data"
+                                    "Active (${String.format(java.util.Locale.US, "%.0f", diag.androidObservedSampleRateHz)} Hz)"
+                                diag.latestImuSample != null -> "Active"
+                                else -> "Waiting for data"
                             }
                             ImuStreamState.CALIBRATING -> "Calibrating"
-                            ImuStreamState.FAULT -> "Stream fault"
-                            else -> "Idle / Waiting"
+                            ImuStreamState.FAULT -> "Stream issue"
+                            else -> "Waiting"
                         }
                         val streamColor = when {
                             diag.streamState == ImuStreamState.FAULT -> Color(0xFFDC2626)
                             diag.streamState == ImuStreamState.STREAMING && diag.latestImuSample != null -> Color(0xFF0A8F63)
                             else -> Color(0xFFD97706)
                         }
-                        StatusRow("Sensor Stream", streamLabel, valueColor = streamColor)
+                        StatusRow("Data Stream", streamLabel, valueColor = streamColor)
 
                         StatusRow(
-                            "Gyro Calibration",
-                            if (link.isCalibrated) "Stationary Gyro Calibrated" else "Firmware gyro cal required",
+                            "Calibration",
+                            if (link.isCalibrated) "Calibrated" else "Calibration needed",
                             valueColor = if (link.isCalibrated) Color(0xFF0A8F63) else Color(0xFFD97706),
                         )
                     }
                     StatusRow(
-                        "Tracking Mode",
+                        "Auto-Tracking",
                         when {
-                            link.isSimulated -> "Simulated Auto-Tracking Ready"
-                            link.capabilities.automaticRepEvents -> "Curl & Squat Auto-Tracking Supported"
-                            else -> "Connected • Sensor Readiness Pending"
+                            link.isSimulated -> "Demo Auto-Tracking Ready"
+                            link.capabilities.automaticRepEvents -> "Ready"
+                            else -> "Calibration Needed"
                         },
                         valueColor = if (link.isSimulated || link.capabilities.automaticRepEvents) Color(0xFF0A8F63) else Color(0xFFD97706),
                     )
@@ -364,7 +365,7 @@ fun MyDeviceScreenContent(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             BasicText(
-                                text = "IMU Calibration & Placement",
+                                text = "Sensor Calibration",
                                 style = PulseTheme.typography.label.copy(
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -465,9 +466,9 @@ fun MyDeviceScreenContent(
                             uiState.bluetoothReadiness != BluetoothReadinessState.READY ->
                             "Grant Nearby Devices / Bluetooth permissions to scan and connect PULSE-IMU-01."
                         uiState.activeProviderType == DeviceProviderType.REAL_BLE ->
-                            "Pair your PULSE-IMU-01 smart pod over Bluetooth LE for automatic Curl & Squat repetition tracking, live motion metrics, and guided sensor calibration."
+                            "Pair your PULSE sensor over Bluetooth for automatic repetition tracking, live motion metrics, and guided calibration."
                         else ->
-                            "Use the Demo Simulator to preview automatic repetition tracking, live motion charts, and rest intervals without physical hardware."
+                            "Demo mode is active for previewing automatic rep tracking without physical hardware."
                     }
                     BasicText(
                         text = statusBody,
@@ -478,23 +479,24 @@ fun MyDeviceScreenContent(
                         ),
                     )
 
-                    // Explicit Provider Selection (Simulator vs Physical BLE Boundary)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        ProviderChip(
-                            label = "Demo Simulator",
-                            selected = uiState.activeProviderType == DeviceProviderType.SIMULATED,
-                            onClick = { if (!isBusyTransition) onSelectProvider(DeviceProviderType.SIMULATED) },
-                            modifier = Modifier.weight(1f).testTag("provider_chip_simulated"),
-                        )
-                        ProviderChip(
-                            label = "Physical BLE",
-                            selected = uiState.activeProviderType == DeviceProviderType.REAL_BLE,
-                            onClick = { if (!isBusyTransition) onSelectProvider(DeviceProviderType.REAL_BLE) },
-                            modifier = Modifier.weight(1f).testTag("provider_chip_real_ble"),
-                        )
+                    if (showDeveloperDiagnostics || uiState.activeProviderType == DeviceProviderType.SIMULATED) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ProviderChip(
+                                label = "Demo Simulator",
+                                selected = uiState.activeProviderType == DeviceProviderType.SIMULATED,
+                                onClick = { if (!isBusyTransition) onSelectProvider(DeviceProviderType.SIMULATED) },
+                                modifier = Modifier.weight(1f).testTag("provider_chip_simulated"),
+                            )
+                            ProviderChip(
+                                label = "Physical BLE",
+                                selected = uiState.activeProviderType == DeviceProviderType.REAL_BLE,
+                                onClick = { if (!isBusyTransition) onSelectProvider(DeviceProviderType.REAL_BLE) },
+                                modifier = Modifier.weight(1f).testTag("provider_chip_real_ble"),
+                            )
+                        }
                     }
 
                     val primaryCtaCaption = when (link.phase) {
@@ -516,7 +518,7 @@ fun MyDeviceScreenContent(
                             .testTag("button_search_connect_device"),
                     )
 
-                    if (uiState.activeProviderType == DeviceProviderType.REAL_BLE) {
+                    if (showDeveloperDiagnostics && uiState.activeProviderType == DeviceProviderType.REAL_BLE) {
                         BasicText(
                             text = "Want to preview without hardware? Enter Device Simulation →",
                             style = PulseTheme.typography.label.copy(
@@ -636,7 +638,7 @@ private fun StatusRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicText(
@@ -645,6 +647,7 @@ private fun StatusRow(
                 fontSize = 14.sp,
                 color = Color(0xFF7A7570),
             ),
+            modifier = Modifier.weight(0.44f),
         )
         BasicText(
             text = value,
@@ -652,7 +655,9 @@ private fun StatusRow(
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = valueColor,
+                textAlign = TextAlign.End,
             ),
+            modifier = Modifier.weight(0.56f),
         )
     }
 }
