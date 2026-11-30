@@ -616,7 +616,7 @@ internal fun LivePerformanceWaveformCard(
                     verticalArrangement = Arrangement.SpaceBetween,
                     horizontalAlignment = Alignment.End,
                 ) {
-                    if (hasMeasuredData && signalKind != null) {
+                    if (isLiveTimeSeries || (hasMeasuredData && signalKind != null)) {
                         BasicText(
                             text = formatAxisNumber(maxVal, ""),
                             style = PulseTheme.typography.label.copy(fontSize = 9.sp, color = WorkoutPalette.TextMuted),
@@ -626,7 +626,7 @@ internal fun LivePerformanceWaveformCard(
                             style = PulseTheme.typography.label.copy(fontSize = 9.sp, color = WorkoutPalette.TextMuted),
                         )
                         BasicText(
-                            text = signalKind.unit,
+                            text = if (isLiveTimeSeries) "°" else signalKind!!.unit,
                             style = PulseTheme.typography.label.copy(fontSize = 9.sp, color = WorkoutPalette.TextMuted),
                         )
                     } else {
@@ -676,22 +676,37 @@ internal fun LivePerformanceWaveformCard(
 
                     if (hasMeasuredData) {
                         val span = (maxVal - minVal).takeIf { it > 0.0001 } ?: 1.0
-                        val totalIndices = seriesValues.size.coerceAtLeast(1)
+                        if (minVal < 0.0 && maxVal > 0.0) {
+                            val zeroNorm = ((0.0 - minVal) / span).toFloat().coerceIn(0f, 1f)
+                            val zeroY = h - padBottom - zeroNorm * plotH
+                            drawLine(
+                                color = Color(0xFFD8D5D0),
+                                start = Offset(0f, zeroY),
+                                end = Offset(w, zeroY),
+                                strokeWidth = 0.75.dp.toPx(),
+                            )
+                        }
+
                         val segments = mutableListOf<MutableList<Offset>>()
                         var currentSegment: MutableList<Offset>? = null
 
-                        seriesValues.forEachIndexed { idx, v ->
-                            if (v == null) {
-                                currentSegment = null
-                            } else {
-                                val x = if (totalIndices == 1) {
-                                    w * 0.5f
-                                } else {
-                                    w * (idx.toFloat() / (totalIndices - 1).toFloat())
+                        if (isLiveTimeSeries) {
+                            val livePts = liveMotionChartState.points
+                            val minSec = livePts.first().elapsedSec
+                            val maxSec = livePts.last().elapsedSec
+                            val secSpan = (maxSec - minSec).takeIf { it > 0.05f } ?: 1.0f
+                            livePts.forEach { pt ->
+                                if (pt.isGapBreak) {
+                                    currentSegment = null
                                 }
-                                val norm = ((v - minVal) / span).toFloat().coerceIn(0f, 1f)
-                                val y = if (totalIndices == 1) {
-                                    padTop + plotH * 0.35f
+                                val x = if (livePts.size == 1) {
+                                    0f
+                                } else {
+                                    w * ((pt.elapsedSec - minSec) / secSpan).coerceIn(0f, 1f)
+                                }
+                                val norm = ((pt.signalDeg.toDouble() - minVal) / span).toFloat().coerceIn(0f, 1f)
+                                val y = if (livePts.size == 1) {
+                                    padTop + plotH * 0.5f
                                 } else {
                                     h - padBottom - norm * plotH
                                 }
@@ -701,33 +716,35 @@ internal fun LivePerformanceWaveformCard(
                                 }
                                 seg.add(Offset(x, y))
                             }
+                        } else {
+                            val totalIndices = seriesValues.size.coerceAtLeast(1)
+                            seriesValues.forEachIndexed { idx, v ->
+                                if (v == null) {
+                                    currentSegment = null
+                                } else {
+                                    val x = if (totalIndices == 1) {
+                                        w * 0.5f
+                                    } else {
+                                        w * (idx.toFloat() / (totalIndices - 1).toFloat())
+                                    }
+                                    val norm = ((v - minVal) / span).toFloat().coerceIn(0f, 1f)
+                                    val y = if (totalIndices == 1) {
+                                        padTop + plotH * 0.35f
+                                    } else {
+                                        h - padBottom - norm * plotH
+                                    }
+                                    val seg = currentSegment ?: mutableListOf<Offset>().also {
+                                        segments.add(it)
+                                        currentSegment = it
+                                    }
+                                    seg.add(Offset(x, y))
+                                }
+                            }
                         }
 
                         segments.forEach { seg ->
                             if (seg.size == 1) {
-                                val pt = seg.first()
-                                if (totalIndices == 1) {
-                                    val expanded = listOf(Offset(0f, h - padBottom), pt, Offset(w, pt.y))
-                                    val strokePath = Path().apply {
-                                        moveTo(expanded.first().x, expanded.first().y)
-                                        for (i in 0 until expanded.lastIndex) {
-                                            val p0 = expanded[i]
-                                            val p1 = expanded[i + 1]
-                                            val midX = (p0.x + p1.x) / 2f
-                                            cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
-                                        }
-                                    }
-                                    val fillPath = Path().apply {
-                                        addPath(strokePath)
-                                        lineTo(expanded.last().x, h - padBottom)
-                                        lineTo(expanded.first().x, h - padBottom)
-                                        close()
-                                    }
-                                    drawPath(fillPath, brush = Brush.verticalGradient(listOf(fillColor, Color.Transparent)))
-                                    drawPath(strokePath, color = waveColor, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-                                } else {
-                                    drawCircle(color = waveColor, radius = 3.5.dp.toPx(), center = pt)
-                                }
+                                drawCircle(color = waveColor, radius = 3.5.dp.toPx(), center = seg.first())
                             } else if (seg.size >= 2) {
                                 val strokePath = Path().apply {
                                     moveTo(seg.first().x, seg.first().y)
@@ -785,12 +802,25 @@ internal fun LivePerformanceWaveformCard(
                     .padding(start = 40.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                val count = if (hasMeasuredData) seriesValues.size else xCount
-                for (i in 1..count.coerceAtLeast(2)) {
-                    BasicText(
-                        text = i.toString(),
-                        style = PulseTheme.typography.label.copy(fontSize = 10.sp, color = WorkoutPalette.TextMuted),
-                    )
+                if (isLiveTimeSeries) {
+                    val livePts = liveMotionChartState.points
+                    val minSec = livePts.first().elapsedSec
+                    val maxSec = livePts.last().elapsedSec
+                    val midSec = (minSec + maxSec) / 2f
+                    listOf(minSec, midSec, maxSec).forEach { sec ->
+                        BasicText(
+                            text = String.format(Locale.US, "%.1fs", sec),
+                            style = PulseTheme.typography.label.copy(fontSize = 10.sp, color = WorkoutPalette.TextMuted),
+                        )
+                    }
+                } else {
+                    val count = (if (hasMeasuredData) seriesValues.size else xCount).coerceIn(2, 12)
+                    for (i in 1..count) {
+                        BasicText(
+                            text = i.toString(),
+                            style = PulseTheme.typography.label.copy(fontSize = 10.sp, color = WorkoutPalette.TextMuted),
+                        )
+                    }
                 }
             }
         }

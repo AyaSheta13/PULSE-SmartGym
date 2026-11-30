@@ -77,6 +77,7 @@ sealed interface SetExecutionUiState {
         val showSimulateButtons: Boolean,
         val needsCalibrationForExerciseId: String? = null,
         val liveMotionChartState: LiveMotionChartState = LiveMotionChartState(),
+        val isStartingPhysical: Boolean = false,
     ) : SetExecutionUiState {
         val totalDisplayedReps: Int get() = fullReps + partialReps
         val isStarted: Boolean get() = phase != SetExecutionPhase.Ready

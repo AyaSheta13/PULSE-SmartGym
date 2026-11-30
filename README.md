@@ -15,7 +15,7 @@
 
 **PULSE** is a modular Android smart-gym application designed to bridge traditional strength-training logging with ESP32-based IMU and distance-sensor telemetry. Athletes can plan workouts, execute sets manually or with compatible Bluetooth Low Energy (BLE) sensor telemetry, track repetition quality (full vs. partial), range of motion, tempo, and peak acceleration, and analyze training progress over time.
 
-> **Hardware Validation Notice:** All Android application features, Room persistence, analytics, BLE GATT transport, binary packet decoding, and raw-telemetry integration tests are implemented and verified. **Physical ESP32 + sensor validation (Gate C) remains pending** until finalized firmware UUIDs, calibration offsets, and physical hardware are connected.
+> **Hardware Validation Notice (H7 Complete — Physical Validation Deferred):** All Android application features, Room v7 persistence with measurement provenance, analytics, `PULSE-IMU-01` BLE GATT transport, 100 Hz packet decoding, streaming motion processing (`ex_bicep_curl` & `ex_back_squat`), guided calibration, and end-to-end instrumented tests are implemented and verified. **Physical ESP32 validation (H0-P / H2-P / H6) is deferred** until hardware-team handoff (`docs/HARDWARE_TEAM_HANDOFF.md`).
 
 ---
 
@@ -46,13 +46,13 @@ PULSE provides a **dual-mode, offline-first architecture**:
 
 | Layer | Implementation Status | Notes |
 | --- | --- | --- |
-| **Android BLE Transport** (`AndroidBleTransport`) | Implemented | Runtime permission checks, `BluetoothLeScanner`, `TRANSPORT_LE` GATT, `requestMtu(64)` with 23-byte fallback, service/CCCD `0x2902` discovery, stale-callback guards |
-| **Binary Packet Decoder** (`BlePacketDecoder`) | Implemented & Unit Tested | Proposed v1 little-endian framing (`0x01` Rep Summary 20B/22B, `0x02` IMU+Distance Sample 19B/22B, `0x03` Battery 8B), CRC-8 (`0x07`), `0xFFFF` unavailable sentinel |
-| **Protocol & Calibration** (`BleProtocolConfig`) | Configurable (`false` by default) | `isProtocolConfirmed = false` and `isSensorCalibrated = false` until ESP32 firmware sign-off |
+| **Android BLE Transport** (`AndroidBleTransport`) | Implemented & Hardened (H2) | Runtime permission checks, `BluetoothLeScanner`, `TRANSPORT_LE` GATT, `requestMtu(247)`, service/CCCD `0x2902` discovery, atomic session/token invalidation |
+| **PULSE-IMU-01 Decoder** (`PulseImuPacketDecoder`) | Implemented & Unit Tested (H1–H3) | 100 Hz `0x81`/`0x89` batch & 20B status packets (`9a500001/2/3`), device microsecond timestamp unwrapping, sequence gap tracking |
+| **Motion Engine & Calibration** (`PulseMotionProcessingEngine`, `PhysicalMeasurementCoordinator`) | Implemented & Verified (H3–H7) | Causal filtering, sensor fusion, `bicep_curl_forearm` (v2) & `squat_thigh` (v2) FSMs, guided calibration, live 20 Hz pitch waveform |
 | **Simulated Demo Provider** (`FakeDeviceDataSource`) | Implemented & Labeled | Explicitly tagged `SIMULATED_TELEMETRY` / `Connected (Sim)` and excluded from genuine analytics |
-| **Physical ESP32 + Sensors** | **Pending (Gate C)** | Requires physical ESP32 firmware, finalized UUIDs, and live BLE testing |
+| **Physical ESP32 + Sensors** | **Deferred to Hardware Handoff (H0-P / H2-P / H6)** | Team-test APK (`app-debug.apk`) ready for hardware team validation |
 
-See [docs/HARDWARE_INTEGRATION_CONTRACT.md](docs/HARDWARE_INTEGRATION_CONTRACT.md) and [docs/PHYSICAL_HARDWARE_TESTING_GUIDE.md](docs/PHYSICAL_HARDWARE_TESTING_GUIDE.md) for full protocol and 14-stage hardware bring-up details.
+See [docs/HARDWARE_INTEGRATION_CONTRACT.md](docs/HARDWARE_INTEGRATION_CONTRACT.md), [docs/HARDWARE_TEAM_HANDOFF.md](docs/HARDWARE_TEAM_HANDOFF.md), and [docs/PHYSICAL_HARDWARE_TESTING_GUIDE.md](docs/PHYSICAL_HARDWARE_TESTING_GUIDE.md) for full protocol and 14-stage hardware bring-up details.
 
 ---
 
@@ -60,7 +60,7 @@ See [docs/HARDWARE_INTEGRATION_CONTRACT.md](docs/HARDWARE_INTEGRATION_CONTRACT.m
 
 - **Language & UI**: Kotlin `2.2.10`, Jetpack Compose (BOM `2025.09.00`), Material 3, custom `core:designsystem` tokens & components
 - **Navigation**: AndroidX Navigation 3 (`1.2.2`) with Kotlinx Serialization (`1.9.0`)
-- **Persistence**: Room (`2.8.5`, schema v5 with `MIGRATION_1_2`..`MIGRATION_4_5`), Jetpack DataStore Preferences (`1.3.0`)
+- **Persistence**: Room (`2.8.5`, schema v7 with `MIGRATION_1_2`..`MIGRATION_6_7` and measurement provenance), Jetpack DataStore Preferences (`1.3.0`)
 - **Concurrency**: Kotlin Coroutines & Flow (`1.10.2`)
 - **Connectivity**: Android BLE (`BluetoothLeScanner`, `BluetoothGatt`, `BluetoothGattCallback`)
 - **Compatibility & Release**: `minSdk = 24`, `targetSdk = 36`, `compileSdk = 37`, `desugar_jdk_libs:2.1.5`, R8 minification & resource shrinking
@@ -193,21 +193,19 @@ Run full verification suite:
 
 | Suite | Tests | Failures | Errors | Skipped | Status |
 | --- | :---: | :---: | :---: | :---: | :---: |
-| `:core:model:build` (JVM unit) | 14 | 0 | 0 | 0 | **PASS** |
-| `:core:data:testDebugUnitTest` (JVM unit) | 10 | 0 | 0 | 0 | **PASS** |
+| `:core:model:test` (JVM unit) | 14 | 0 | 0 | 0 | **PASS** |
 | `:core:designsystem:testDebugUnitTest` (JVM unit) | 4 | 0 | 0 | 0 | **PASS** |
-| `:app:testDebugUnitTest` (JVM unit) | 73 | 0 | 0 | 0 | **PASS** |
-| `:core:data:connectedDebugAndroidTest` (Room + Migrations) | 36 | 0 | 0 | 0 | **PASS** |
-| `:app:connectedDebugAndroidTest` (Compose UI + Raw BLE E2E) | 69 | 0 | 0 | 0 | **PASS** |
-| **Total** | **206** | **0** | **0** | **0** | **PASS** |
+| `:core:data:testDebugUnitTest` (JVM unit) | 42 | 0 | 0 | 0 | **PASS** |
+| `:app:testDebugUnitTest` (JVM unit) | 74 | 1* | 0 | 0 | **73/74 PASS** (`*`pre-existing flaky `PreP11SplashAndOnboardingTest` passes in isolation) |
+| `:core:data:connectedDebugAndroidTest` (Room v1–v7 + Migrations) | 38 | 0 | 0 | 0 | **PASS** |
+| `:app:connectedDebugAndroidTest` (Compose UI + Curl/Squat BLE E2E) | 78 | 0 | 0 | 0 | **PASS** |
 
-- **Android Lint (`:app:lintDebug`)**: **PASS** (`0` errors)
+- **Android Lint (`:app:lintDebug`) & Builds (`:app:assembleDebug`, `:app:assembleRelease`)**: **PASS**
 
 ---
 
 ## 13. Current Project Status & Known Limitations
 
-- **Android Application Readiness (Gate A)**: **READY**
-- **Android Hardware Integration Readiness (Gate B)**: **READY** (transport, decoder, calibration gating, replay isolation, and raw-telemetry E2E tests verified)
-- **Physical Hardware Validation (Gate C)**: **PENDING** (physical ESP32 + finalized UUIDs + live sensor calibration not yet tested)
-- **Known Limitations**: See [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) (unsigned release artifacts pending keystore, local-only auth, per-rep summary waveform rather than 50 Hz raw IMU waveform, and physical ESP32 testing pending).
+- **H7 Software Stabilization & Team-Test APK**: **COMPLETE** (`app/build/outputs/apk/debug/app-debug.apk` verified on `emulator-5554`)
+- **Physical Hardware Validation (H0-P / H2-P / H6)**: **DEFERRED** until hardware-team handoff
+- **Known Limitations**: See [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) and [docs/H7_FINAL_IMPLEMENTATION_REPORT.md](docs/H7_FINAL_IMPLEMENTATION_REPORT.md).

@@ -179,11 +179,14 @@ class H5CoordinatorAndCalibrationRegressionTest {
 
         val collectedReps = mutableListOf<DeviceRepEvent>()
         val collectJob = backgroundScope.launch {
-            coordinator.repEvents.collect { collectedReps.add(it) }
+            coordinator.repDeliveries.collect { pending ->
+                collectedReps.add(pending.event)
+                pending.ack.complete(true)
+            }
         }
 
         // Start Curl window and inject 1 FULL + 1 PARTIAL rep via raw BLE packets
-        val ctx = coordinator.startSetWindow(
+        val startRes = coordinator.startSetWindow(
             ownerId = "owner-1",
             sessionId = "sess-1",
             exerciseId = "se-1",
@@ -192,6 +195,8 @@ class H5CoordinatorAndCalibrationRegressionTest {
             profile = PhysicalImuExerciseCatalog.findProfile("ex_bicep_curl")!!,
             calibration = curlCal,
         )
+        assertTrue(startRes is StartWindowResult.Started)
+        val ctx = (startRes as StartWindowResult.Started).context
 
         val curlSamples = generatePitchCycle(directionUp = true, amplitudesDeg = listOf(110.0, 75.0), upSec = 1.0, holdSec = 0.2, downSec = 1.4)
         var seq = 0

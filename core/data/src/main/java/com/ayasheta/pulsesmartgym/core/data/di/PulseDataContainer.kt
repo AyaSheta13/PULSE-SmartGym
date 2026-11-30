@@ -60,6 +60,7 @@ open class PulseDataContainer(
             PulseDatabase.MIGRATION_3_4,
             PulseDatabase.MIGRATION_4_5,
             PulseDatabase.MIGRATION_5_6,
+            PulseDatabase.MIGRATION_6_7,
         ).build()
     }
 

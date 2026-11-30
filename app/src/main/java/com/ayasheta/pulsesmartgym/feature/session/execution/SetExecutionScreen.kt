@@ -408,17 +408,18 @@ fun SetExecutionScreenContent(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val primaryCaption = when (uiState.phase) {
-                            SetExecutionPhase.Ready -> "Start Set"
-                            SetExecutionPhase.Saving -> "Saving Set..."
-                            SetExecutionPhase.RecoverableError -> "Retry Finish Set"
+                        val primaryCaption = when {
+                            uiState.isSaving -> "Saving Set..."
+                            uiState.isStartingPhysical -> "Starting Sensor..."
+                            uiState.phase == SetExecutionPhase.Ready -> "Start Set"
+                            uiState.phase == SetExecutionPhase.RecoverableError -> "Retry Finish Set"
                             else -> "Finish Set"
                         }
                         PulsePrimaryButton(
                             caption = primaryCaption,
                             icon = rememberVectorPainter(CheckMark),
-                            isEnabled = !uiState.isSaving && !uiState.showConnectionLostModal,
-                            isLoading = uiState.isSaving,
+                            isEnabled = !uiState.isSaving && !uiState.isStartingPhysical && !uiState.showConnectionLostModal,
+                            isLoading = uiState.isSaving || uiState.isStartingPhysical,
                             onClick = {
                                 if (uiState.phase == SetExecutionPhase.Ready) {
                                     onStartSetClick()

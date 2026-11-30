@@ -2,6 +2,7 @@ package com.ayasheta.pulsesmartgym.core.data.motion
 
 import com.ayasheta.pulsesmartgym.core.model.device.CalibrationPhase
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceConnectionState
+import com.ayasheta.pulsesmartgym.core.model.device.DeviceOperationResult
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceProviderType
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceRepEvent
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceRepository
@@ -9,7 +10,6 @@ import com.ayasheta.pulsesmartgym.core.model.device.ImuStreamState
 import com.ayasheta.pulsesmartgym.core.model.device.MeasurementOrigin
 import com.ayasheta.pulsesmartgym.core.model.device.PulseImuCommand
 import com.ayasheta.pulsesmartgym.core.model.motion.ExerciseMotionProfile
-import com.ayasheta.pulsesmartgym.core.model.motion.MeasurementEngineEvent
 import com.ayasheta.pulsesmartgym.core.model.motion.MotionCalibrationState
 import com.ayasheta.pulsesmartgym.core.model.motion.MotionEngineSnapshot
 import com.ayasheta.pulsesmartgym.core.model.motion.MotionProcessingConfig
@@ -18,22 +18,28 @@ import com.ayasheta.pulsesmartgym.core.model.motion.PhysicalImuExerciseEntry
 import com.ayasheta.pulsesmartgym.core.model.motion.ScopedCalibrationRecord
 import com.ayasheta.pulsesmartgym.core.model.motion.SensorCoordinateTransform
 import com.ayasheta.pulsesmartgym.core.model.repository.CalibrationRepository
-import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
 data class TrackingWindowContext(
@@ -50,6 +56,7 @@ data class TrackingWindowContext(
     val calibrationRevision: Long,
     val origin: MeasurementOrigin,
     val startedAtMs: Long,
+    val startBoundaryTimestampUs: Long? = null,
 )
 
 data class LiveMotionChartPoint(
@@ -65,6 +72,16 @@ data class LiveMotionChartState(
     val points: List<LiveMotionChartPoint> = emptyList(),
     val statusLabel: String = "Waiting for sensor stream",
 )
+
+data class PendingCoordinatorRep(
+    val event: DeviceRepEvent,
+    val ack: CompletableDeferred<Boolean> = CompletableDeferred(),
+)
+
+sealed interface StartWindowResult {
+    data class Started(val context: TrackingWindowContext) : StartWindowResult
+    data class Failed(val reason: String) : StartWindowResult
+}
 
 sealed interface PhysicalReadinessResult {
     data class Ready(
@@ -85,6 +102,10 @@ sealed interface PhysicalReadinessResult {
 /**
  * Single authoritative production coordinator binding physical BLE telemetry, [CalibrationRepository],
  * [PhysicalImuExerciseCatalog], and [PulseMotionPipelineAdapter] to workout set execution.
+ *
+ * Note on acceleration metric definition: `peakAccelerationMetersPerSecondSquared` carries
+ * `abs(norm(filteredAccel) - gravity)` dynamic acceleration magnitude residual (`PITCH_DEG_DYNAMIC_ACCEL_RESIDUAL`),
+ * not gravity-vector-compensated linear acceleration.
  */
 class PhysicalMeasurementCoordinator(
     private val deviceRepository: DeviceRepository,
@@ -92,6 +113,7 @@ class PhysicalMeasurementCoordinator(
     val pipelineAdapter: PulseMotionPipelineAdapter,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val chartThrottleMs: Long = 50L,
+    private val ackTimeoutMs: Long = 3_000L,
 ) {
     private val mutex = Mutex()
     private val windowCounter = AtomicLong(0L)
@@ -102,8 +124,14 @@ class PhysicalMeasurementCoordinator(
     private val _liveChartState = MutableStateFlow(LiveMotionChartState())
     val liveChartState: StateFlow<LiveMotionChartState> = _liveChartState.asStateFlow()
 
-    private val _repEvents = MutableSharedFlow<DeviceRepEvent>(extraBufferCapacity = 64)
-    val repEvents: SharedFlow<DeviceRepEvent> = _repEvents.asSharedFlow()
+    private val workoutRepChannel = Channel<PendingCoordinatorRep>(
+        capacity = PulseMotionPipelineAdapter.REP_DELIVERY_CAPACITY,
+        onBufferOverflow = BufferOverflow.SUSPEND,
+    )
+    val repDeliveries: Flow<PendingCoordinatorRep> = workoutRepChannel.receiveAsFlow()
+
+    private val _deliveryErrors = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val deliveryErrors: SharedFlow<String> = _deliveryErrors.asSharedFlow()
 
     val engineSnapshot: StateFlow<MotionEngineSnapshot> get() = pipelineAdapter.snapshot
 
@@ -111,6 +139,11 @@ class PhysicalMeasurementCoordinator(
     private var chartJob: Job? = null
 
     init {
+        scope.launch {
+            pipelineAdapter.deliveryErrors.collect { err ->
+                _deliveryErrors.tryEmit(err)
+            }
+        }
         consumerJob = pipelineAdapter.attachAuthoritativeConsumer(scope) { delivery ->
             val ctx = _activeContext.value ?: return@attachAuthoritativeConsumer false
             if (delivery.windowId != ctx.windowId) {
@@ -136,9 +169,30 @@ class PhysicalMeasurementCoordinator(
                 linearRomCm = null,
                 peakAccelerationMetersPerSecondSquared = delivery.measurement.peakDynamicAccelMps2,
                 origin = MeasurementOrigin.SENSOR_TELEMETRY,
+                streamEpoch = ctx.streamEpoch,
+                profileId = ctx.profileId,
+                profileVersion = ctx.profileVersion,
+                calibrationRevision = ctx.calibrationRevision,
+                recordedAtEpochMs = System.currentTimeMillis(),
+                metricDefinition = METRIC_DEFINITION_PITCH_DEG_DYNAMIC_ACCEL_RESIDUAL,
             )
-            _repEvents.emit(repEvent)
-            true
+            val pending = PendingCoordinatorRep(event = repEvent)
+            val enqueued = workoutRepChannel.trySend(pending).isSuccess ||
+                withTimeoutOrNull(1_000L) {
+                    workoutRepChannel.send(pending)
+                    true
+                } == true
+            if (!enqueued) {
+                pending.ack.complete(false)
+                _deliveryErrors.tryEmit("Coordinator workout queue full for ${delivery.eventId}")
+                return@attachAuthoritativeConsumer false
+            }
+            val accepted = withTimeoutOrNull(ackTimeoutMs) { pending.ack.await() } ?: false
+            if (!accepted) {
+                pending.ack.complete(false)
+                _deliveryErrors.tryEmit("Workout consumer did not acknowledge ${delivery.eventId}")
+            }
+            accepted
         }
     }
 
@@ -146,6 +200,9 @@ class PhysicalMeasurementCoordinator(
         ownerId: String,
         sourceExerciseId: String?,
     ): PhysicalReadinessResult {
+        if (ownerId.isBlank()) {
+            return PhysicalReadinessResult.DeviceNotReady("Sign in to use physical IMU tracking.")
+        }
         val entry = PhysicalImuExerciseCatalog.findEntry(sourceExerciseId)
         val profile = entry?.profile
         if (entry == null || profile == null) {
@@ -158,6 +215,7 @@ class PhysicalMeasurementCoordinator(
         val deviceId = link.selectedDevice?.id
         if (link.providerType != DeviceProviderType.REAL_BLE ||
             link.phase != DeviceConnectionState.CONNECTED ||
+            link.connectionGeneration <= 0L ||
             deviceId.isNullOrBlank()
         ) {
             return PhysicalReadinessResult.DeviceNotReady("Connect PULSE-IMU-01 via BLE to use automatic tracking.")
@@ -168,11 +226,21 @@ class PhysicalMeasurementCoordinator(
         if (status == null || !status.imuOk || status.calMotionErr) {
             return PhysicalReadinessResult.DeviceNotReady("IMU hardware status is not healthy or not yet validated.")
         }
+        if (status.rawMode || diag.latestDeviceStatus?.rawMode == true) {
+            return PhysicalReadinessResult.DeviceNotReady("IMU is in RAW mode; compensated gyro mode (RAW0) is required.")
+        }
         if (diag.calibrationPhase != CalibrationPhase.CALIBRATED) {
             return PhysicalReadinessResult.CalibrationRequired(
                 entry = entry,
                 reason = "Firmware gyroscope calibration required for ${entry.exerciseName}.",
             )
+        }
+        if (diag.streamState != ImuStreamState.STREAMING) {
+            return PhysicalReadinessResult.DeviceNotReady("Waiting for active IMU stream (STREAMING) before tracking.")
+        }
+        val latestSample = diag.latestImuSample
+        if (latestSample != null && (latestSample.quality.rawMode || !latestSample.quality.gyroCalApplied)) {
+            return PhysicalReadinessResult.DeviceNotReady("Latest IMU samples are uncompensated; complete gyro calibration.")
         }
 
         val fwSig = "PULSE_IMU_V1|whoAmI=${status.whoAmI}"
@@ -185,7 +253,8 @@ class PhysicalMeasurementCoordinator(
         if (record.firmwareSignature != fwSig ||
             record.profileId != profile.profileId ||
             record.profileVersion != profile.profileVersion ||
-            record.placement != profile.placement
+            record.placement != profile.placement ||
+            record.calibrationRevision <= 0L
         ) {
             calibrationRepository.invalidateIfIncompatible(
                 ownerId = ownerId,
@@ -212,18 +281,42 @@ class PhysicalMeasurementCoordinator(
         exerciseId: String,
         sourceExerciseId: String,
         setIndex: Int,
-        profile: ExerciseMotionProfile,
-        calibration: ScopedCalibrationRecord,
-    ): TrackingWindowContext = mutex.withLock {
-        chartJob?.cancel()
-        val link = deviceRepository.linkState.value
+        profile: ExerciseMotionProfile? = null,
+        calibration: ScopedCalibrationRecord? = null,
+    ): StartWindowResult = mutex.withLock {
+        val readiness = resolveReadiness(ownerId, sourceExerciseId)
+        if (readiness !is PhysicalReadinessResult.Ready) {
+            val reason = when (readiness) {
+                is PhysicalReadinessResult.CalibrationRequired -> readiness.reason
+                is PhysicalReadinessResult.DeviceNotReady -> readiness.reason
+                is PhysicalReadinessResult.UnsupportedExercise -> readiness.reason
+                is PhysicalReadinessResult.Ready -> ""
+            }
+            return@withLock StartWindowResult.Failed(reason)
+        }
+        val activeProfile = profile ?: readiness.profile
+        val activeCal = calibration ?: readiness.calibration
+
         val diag = deviceRepository.diagnostics.value
-        val newWindowId = "${sessionId}_${exerciseId}_${setIndex}_${windowCounter.incrementAndGet()}"
+        if (diag.streamState != ImuStreamState.STREAMING) {
+            when (val cmdRes = deviceRepository.sendCommand(PulseImuCommand.START)) {
+                is DeviceOperationResult.Failure -> {
+                    return@withLock StartWindowResult.Failed(
+                        cmdRes.message ?: "Failed to start PULSE-IMU-01 streaming.",
+                    )
+                }
+                DeviceOperationResult.Success -> Unit
+            }
+        }
+
+        chartJob?.cancel()
+        drainWorkoutQueue()
+        val link = deviceRepository.linkState.value
+        val streamEpoch = diag.latestImuSample?.streamEpoch ?: 0L
+        val boundaryTsUs = diag.latestSensorTimestampUs
+        val newWindowId = "${sessionId}_${exerciseId}_${setIndex}_${UUID.randomUUID().toString().take(8)}_${windowCounter.incrementAndGet()}"
 
         deviceRepository.setActiveTrackingWindow(newWindowId)
-        if (diag.streamState != ImuStreamState.STREAMING) {
-            deviceRepository.sendCommand(PulseImuCommand.START)
-        }
 
         val ctx = TrackingWindowContext(
             ownerId = ownerId,
@@ -233,63 +326,84 @@ class PhysicalMeasurementCoordinator(
             setIndex = setIndex,
             windowId = newWindowId,
             connectionGeneration = link.connectionGeneration,
-            streamEpoch = 0L,
-            profileId = profile.profileId,
-            profileVersion = profile.profileVersion,
-            calibrationRevision = calibration.calibrationRevision,
+            streamEpoch = streamEpoch,
+            profileId = activeProfile.profileId,
+            profileVersion = activeProfile.profileVersion,
+            calibrationRevision = activeCal.calibrationRevision,
             origin = MeasurementOrigin.SENSOR_TELEMETRY,
             startedAtMs = System.currentTimeMillis(),
+            startBoundaryTimestampUs = boundaryTsUs,
         )
         _activeContext.value = ctx
 
         val config = MotionProcessingConfig.forProfile(
-            profile = profile,
+            profile = activeProfile,
             requireGyroCalibratedForCounting = true,
             coordinateTransform = SensorCoordinateTransform(
-                placement = calibration.placement,
-                mountingOrientation = calibration.mountingOrientation,
-                referenceRollDeg = calibration.referenceRollDeg,
-                referencePitchDeg = calibration.referencePitchDeg,
+                placement = activeCal.placement,
+                mountingOrientation = activeCal.mountingOrientation,
+                referenceRollDeg = activeCal.referenceRollDeg,
+                referencePitchDeg = activeCal.referencePitchDeg,
                 applyReferenceZeroing = false,
             ),
             warmupSamples = 10,
-            configRevision = profile.profileVersion.toLong(),
+            configRevision = activeProfile.profileVersion.toLong(),
         )
         val calState = MotionCalibrationState(
-            gyroBiasXDps = calibration.gyroBiasXDps,
-            gyroBiasYDps = calibration.gyroBiasYDps,
-            gyroBiasZDps = calibration.gyroBiasZDps,
+            gyroBiasXDps = activeCal.gyroBiasXDps,
+            gyroBiasYDps = activeCal.gyroBiasYDps,
+            gyroBiasZDps = activeCal.gyroBiasZDps,
             isGyroCalibrated = true,
             isOrientationCalibrated = true,
-            calibrationRevision = calibration.calibrationRevision,
+            calibrationRevision = activeCal.calibrationRevision,
         )
 
-        pipelineAdapter.configureAndStartWindow(config = config, calibration = calState, windowId = newWindowId)
-        startChartSampler(profile)
-        ctx
+        pipelineAdapter.configureAndStartWindow(
+            config = config,
+            calibration = calState,
+            windowId = newWindowId,
+            streamEpoch = streamEpoch,
+            startBoundaryTimestampUs = boundaryTsUs,
+        )
+        startChartSampler(activeProfile)
+        StartWindowResult.Started(ctx)
     }
 
-    suspend fun finishSetWindow() = mutex.withLock {
+    suspend fun finishSetWindow(expectedWindowId: String? = null) = mutex.withLock {
+        val current = _activeContext.value ?: return@withLock
+        if (expectedWindowId != null && current.windowId != expectedWindowId) return@withLock
         chartJob?.cancel()
         chartJob = null
+        pipelineAdapter.finishWindowAndAwaitPending(windowId = current.windowId, timeoutMs = 1_500L)
         _activeContext.value = null
-        pipelineAdapter.finishWindow()
+        deviceRepository.setActiveTrackingWindow("")
         _liveChartState.value = LiveMotionChartState(isPhysicalLiveActive = false, statusLabel = "Set finished")
     }
 
-    suspend fun cancelSetWindow() = mutex.withLock {
+    suspend fun cancelSetWindow(expectedWindowId: String? = null) = mutex.withLock {
+        val current = _activeContext.value ?: return@withLock
+        if (expectedWindowId != null && current.windowId != expectedWindowId) return@withLock
         chartJob?.cancel()
         chartJob = null
         _activeContext.value = null
+        deviceRepository.setActiveTrackingWindow("")
         pipelineAdapter.cancelWindow()
+        drainWorkoutQueue()
         _liveChartState.value = LiveMotionChartState(isPhysicalLiveActive = false, statusLabel = "Window canceled")
+    }
+
+    private fun drainWorkoutQueue() {
+        while (true) {
+            val stale = workoutRepChannel.tryReceive().getOrNull() ?: break
+            stale.ack.complete(false)
+        }
     }
 
     private fun startChartSampler(profile: ExerciseMotionProfile) {
         val signalLabel = if (profile.placement.wireKey == "thigh") {
-            "Thigh Pitch Excursion (°)"
+            "Thigh Pitch (°)"
         } else {
-            "Forearm Pitch Excursion (°)"
+            "Forearm Pitch (°)"
         }
         val buffer = ArrayDeque<LiveMotionChartPoint>(MAX_LIVE_CHART_POINTS)
         var firstTsUs: Long? = null
@@ -340,5 +454,7 @@ class PhysicalMeasurementCoordinator(
 
     companion object {
         const val MAX_LIVE_CHART_POINTS = 240
+        const val METRIC_DEFINITION_PITCH_DEG_DYNAMIC_ACCEL_RESIDUAL =
+            "PITCH_DEG_DYNAMIC_ACCEL_RESIDUAL"
     }
 }

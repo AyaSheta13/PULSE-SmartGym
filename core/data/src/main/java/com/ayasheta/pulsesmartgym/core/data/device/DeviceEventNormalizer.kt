@@ -112,6 +112,15 @@ object DeviceEventNormalizer {
             linearRomCm = if (capabilities.linearRom) linearRomCm else null,
             peakAccelerationMetersPerSecondSquared = if (capabilities.peakAcceleration) peakAccel else null,
             origin = event.origin,
+            eventId = event.eventId,
+            trackingWindowId = event.trackingWindowId,
+            connectionGeneration = event.connectionGeneration,
+            streamEpoch = event.streamEpoch,
+            profileId = event.profileId,
+            profileVersion = event.profileVersion,
+            calibrationRevision = event.calibrationRevision,
+            recordedAtEpochMs = event.recordedAtEpochMs,
+            metricDefinition = event.metricDefinition,
         )
         return NormalizedRepResult.Accepted(measurement)
     }

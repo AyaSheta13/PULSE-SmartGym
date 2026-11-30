@@ -291,6 +291,10 @@ class RoomWorkoutSessionRepository(
                 trackingMode = request.trackingMode,
                 origin = request.origin,
                 durationMs = request.durationMs,
+                trackingWindowId = request.trackingWindowId,
+                profileId = request.profileId,
+                profileVersion = request.profileVersion,
+                calibrationRevision = request.calibrationRevision,
             )
             val repEntities = request.repRecords.map { rep -> toRepRecordEntity(performedSetId, rep) }
 
@@ -607,5 +611,14 @@ class RoomWorkoutSessionRepository(
         linearRomCm = rep.linearRomCm,
         peakAccelerationMetersPerSecondSquared = rep.peakAccelerationMetersPerSecondSquared,
         origin = rep.origin,
+        eventId = rep.eventId,
+        trackingWindowId = rep.trackingWindowId,
+        connectionGeneration = rep.connectionGeneration,
+        streamEpoch = rep.streamEpoch,
+        profileId = rep.profileId,
+        profileVersion = rep.profileVersion,
+        calibrationRevision = rep.calibrationRevision,
+        recordedAtEpochMs = rep.recordedAtEpochMs,
+        metricDefinition = rep.metricDefinition,
     )
 }

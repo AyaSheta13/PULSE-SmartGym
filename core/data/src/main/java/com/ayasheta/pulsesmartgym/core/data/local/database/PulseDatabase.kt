@@ -45,7 +45,7 @@ import com.ayasheta.pulsesmartgym.core.data.local.database.entity.WorkoutSession
         OwnerSeedStateEntity::class,
         CalibrationRecordEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 @TypeConverters(PulseTypeConverters::class)
@@ -169,6 +169,25 @@ abstract class PulseDatabase : RoomDatabase() {
                     )
                     """.trimIndent(),
                 )
+            }
+        }
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `performed_sets` ADD COLUMN `trackingWindowId` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `performed_sets` ADD COLUMN `profileId` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `performed_sets` ADD COLUMN `profileVersion` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `performed_sets` ADD COLUMN `calibrationRevision` INTEGER DEFAULT NULL")
+
+                db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `eventId` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `trackingWindowId` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `connectionGeneration` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `streamEpoch` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `profileId` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `profileVersion` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `calibrationRevision` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `recordedAtEpochMs` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `metricDefinition` TEXT DEFAULT NULL")
             }
         }
     }

@@ -71,6 +71,7 @@ class PulseMotionPipelineAdapter(
         onBufferOverflow = BufferOverflow.SUSPEND,
     )
     private val consumerRegistered = AtomicBoolean(false)
+    private val pendingDeliveries = java.util.Collections.synchronizedList(mutableListOf<PendingRepDelivery>())
 
     val snapshot: StateFlow<MotionEngineSnapshot> get() = engine.snapshot
 
@@ -100,6 +101,7 @@ class PulseMotionPipelineAdapter(
                         false
                     }
                     delivery.ack.complete(ok)
+                    pendingDeliveries.remove(delivery)
                     if (!ok) {
                         _deliveryErrors.tryEmit("Rep delivery unacknowledged for ${delivery.eventId}")
                     }
@@ -115,9 +117,13 @@ class PulseMotionPipelineAdapter(
      */
     val repCompletedEvents: Flow<MeasurementEngineEvent.RepCompleted>
         get() = kotlinx.coroutines.flow.flow {
+            check(!consumerRegistered.get()) {
+                "Cannot collect legacy repCompletedEvents while an authoritative consumer is registered"
+            }
             while (true) {
                 val delivery = repChannel.receive()
                 delivery.ack.complete(true)
+                pendingDeliveries.remove(delivery)
                 emit(MeasurementEngineEvent.RepCompleted(delivery.measurement))
             }
         }
@@ -126,6 +132,8 @@ class PulseMotionPipelineAdapter(
         config: MotionProcessingConfig = MotionProcessingConfig(),
         calibration: MotionCalibrationState = MotionCalibrationState(),
         windowId: String? = null,
+        streamEpoch: Long = 0L,
+        startBoundaryTimestampUs: Long? = null,
     ): MotionEngineSnapshot = withContext(engineDispatcher) {
         stopCurrentWindowLocked(reason = "Replaced by new window")
         val requestedGen = deviceRepository.linkState.value.connectionGeneration
@@ -134,7 +142,7 @@ class PulseMotionPipelineAdapter(
         activeWindowId = newWindowId
         activeGeneration = requestedGen
         engine.configure(config, calibration)
-        engine.startWindow(connectionGeneration = requestedGen, streamEpoch = 0L, windowId = newWindowId)
+        engine.startWindow(connectionGeneration = requestedGen, streamEpoch = streamEpoch, windowId = newWindowId)
 
         collectionJob = scope.launch {
             launch {
@@ -153,6 +161,12 @@ class PulseMotionPipelineAdapter(
             deviceRepository.measurementInputs.collect { input ->
                 if (activeWindowId != newWindowId) return@collect
                 if (activeGeneration != 0L && input.connectionGeneration != activeGeneration) return@collect
+                if (input is ImuMeasurementInput.Sample &&
+                    startBoundaryTimestampUs != null &&
+                    input.sample.unwrappedTimestampUs <= startBoundaryTimestampUs
+                ) {
+                    return@collect
+                }
                 val out = when (input) {
                     is ImuMeasurementInput.Sample -> engine.processSample(input.sample)
                     is ImuMeasurementInput.Discontinuity -> engine.handleDiscontinuity(input.event)
@@ -166,8 +180,9 @@ class PulseMotionPipelineAdapter(
                             windowId = newWindowId,
                             measurement = ev.measurement,
                         )
+                        pendingDeliveries.add(delivery)
                         if (repChannel.trySend(delivery).isFailure) {
-                            // Bounded queue full: suspend briefly on channel or report explicit error
+                            _deliveryErrors.tryEmit("Rep delivery queue full ($REP_DELIVERY_CAPACITY) for $eventId")
                             repChannel.send(delivery)
                         }
                     }
@@ -190,6 +205,31 @@ class PulseMotionPipelineAdapter(
     suspend fun finishWindow(): MotionEngineSnapshot = withContext(engineDispatcher) {
         stopCurrentWindowLocked(reason = "Window finished")
         engine.snapshot.value
+    }
+
+    /**
+     * Stops sample ingestion at the finish cutoff and awaits acknowledgement of all pending
+     * repetition deliveries belonging to [windowId] (up to [timeoutMs]) before returning.
+     */
+    suspend fun finishWindowAndAwaitPending(
+        windowId: String,
+        timeoutMs: Long = 1_500L,
+    ): MotionEngineSnapshot {
+        withContext(engineDispatcher) {
+            stopCurrentWindowLocked(reason = "Window finished")
+        }
+        val targets = synchronized(pendingDeliveries) {
+            pendingDeliveries.filter { it.windowId == windowId }.toList()
+        }
+        if (targets.isNotEmpty()) {
+            kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+                targets.forEach { it.ack.await() }
+            }
+        }
+        synchronized(pendingDeliveries) {
+            pendingDeliveries.removeAll { it.windowId == windowId }
+        }
+        return engine.snapshot.value
     }
 
     suspend fun cancelWindow(): MotionEngineSnapshot = withContext(engineDispatcher) {
@@ -234,6 +274,11 @@ class PulseMotionPipelineAdapter(
         while (true) {
             val stale = repChannel.tryReceive().getOrNull() ?: break
             stale.ack.complete(false)
+            pendingDeliveries.remove(stale)
+        }
+        synchronized(pendingDeliveries) {
+            pendingDeliveries.forEach { it.ack.complete(false) }
+            pendingDeliveries.clear()
         }
     }
 
