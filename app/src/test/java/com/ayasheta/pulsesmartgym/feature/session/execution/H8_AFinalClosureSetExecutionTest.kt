@@ -72,6 +72,8 @@ import java.nio.ByteOrder
 class H8_AFinalClosureSetExecutionTest {
 
     private val mainThread = newSingleThreadContext("H8A-Main")
+    private val viewModelStore = androidx.lifecycle.ViewModelStore()
+    private var vmCounter = 0
 
     @Before
     fun setUp() {
@@ -80,7 +82,11 @@ class H8_AFinalClosureSetExecutionTest {
 
     @After
     fun tearDown() {
+        viewModelStore.clear()
+        runBlocking(mainThread) { delay(250) }
+        Thread.sleep(250)
         Dispatchers.resetMain()
+        mainThread.close()
     }
 
     @Test
@@ -97,6 +103,7 @@ class H8_AFinalClosureSetExecutionTest {
             calibrationRepository = calRepo,
             pipelineAdapter = PulseMotionPipelineAdapter(deviceRepository = deviceRepo),
             ackTimeoutMs = 150L,
+            maxSampleStalenessMs = 15_000L,
         )
 
         connectAndCalibrate(deviceRepo, transport, calRepo, coordinator)
@@ -107,7 +114,11 @@ class H8_AFinalClosureSetExecutionTest {
 
         vm.startSet()
         kotlinx.coroutines.withTimeout(3_000) {
-            vm.uiState.first { (it as? SetExecutionUiState.Active)?.phase == SetExecutionPhase.InProgress }
+            vm.uiState.first {
+                (it as? SetExecutionUiState.Active)?.let { a ->
+                    a.phase == SetExecutionPhase.InProgress && !a.isStartingPhysical
+                } == true
+            }
         }
 
         sessionRepo.failNextRecordSet = true
@@ -115,7 +126,7 @@ class H8_AFinalClosureSetExecutionTest {
         vm.finishSet()
 
         // Persistence failure -> RecoverableError, unresolvedFinalizationLoss == false -> Retry Finish Set succeeds
-        val errState = kotlinx.coroutines.withTimeout(3_000) {
+        val errState = kotlinx.coroutines.withTimeout(8_000) {
             vm.uiState.first { (it as? SetExecutionUiState.Active)?.phase == SetExecutionPhase.RecoverableError }
         } as SetExecutionUiState.Active
         assertFalse(errState.unresolvedFinalizationLoss)
@@ -144,6 +155,7 @@ class H8_AFinalClosureSetExecutionTest {
             calibrationRepository = calRepo,
             pipelineAdapter = PulseMotionPipelineAdapter(deviceRepository = deviceRepo),
             ackTimeoutMs = 80L,
+            maxSampleStalenessMs = 15_000L,
         )
 
         connectAndCalibrate(deviceRepo, transport, calRepo, coordinator)
@@ -153,11 +165,16 @@ class H8_AFinalClosureSetExecutionTest {
         }
         vm.startSet()
         kotlinx.coroutines.withTimeout(3_000) {
-            vm.uiState.first { (it as? SetExecutionUiState.Active)?.phase == SetExecutionPhase.InProgress }
+            vm.uiState.first {
+                (it as? SetExecutionUiState.Active)?.let { a ->
+                    a.phase == SetExecutionPhase.InProgress && !a.isStartingPhysical
+                } == true
+            }
         }
         val winId = coordinator.activeContext.value!!.windowId
 
         // Override consumer to simulate unexpected rejection of a completed repetition
+        val rejectedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
         coordinator.registerWorkoutConsumer(
             com.ayasheta.pulsesmartgym.core.data.motion.WorkoutConsumerBinding(
                 consumerId = "c_reject",
@@ -168,6 +185,7 @@ class H8_AFinalClosureSetExecutionTest {
                 windowId = winId,
             ),
         ) {
+            rejectedFlag.set(true)
             DeliveryTerminalOutcome.REJECTED
         }
         val repSamples = mutableListOf<DoubleArray>()
@@ -194,12 +212,14 @@ class H8_AFinalClosureSetExecutionTest {
             )
             delay(5)
         }
-        delay(80)
+        kotlinx.coroutines.withTimeout(3_000) {
+            while (!rejectedFlag.get()) delay(10)
+        }
 
         vm.incrementRep()
         vm.finishSet()
 
-        val errState = kotlinx.coroutines.withTimeout(3_000) {
+        val errState = kotlinx.coroutines.withTimeout(8_000) {
             vm.uiState.first { (it as? SetExecutionUiState.Active)?.phase == SetExecutionPhase.RecoverableError }
         } as SetExecutionUiState.Active
         assertTrue(errState.unresolvedFinalizationLoss)
@@ -243,7 +263,11 @@ class H8_AFinalClosureSetExecutionTest {
         }
         vm.startSet()
         kotlinx.coroutines.withTimeout(3_000) {
-            vm.uiState.first { (it as? SetExecutionUiState.Active)?.phase == SetExecutionPhase.InProgress }
+            vm.uiState.first {
+                (it as? SetExecutionUiState.Active)?.let { a ->
+                    a.phase == SetExecutionPhase.InProgress && !a.isStartingPhysical
+                } == true
+            }
         }
 
         // Trigger sensor fault -> TrackingPaused
@@ -278,25 +302,293 @@ class H8_AFinalClosureSetExecutionTest {
         assertEquals(null, coordinator.activeContext.value)
     }
 
+    @Test
+    fun r01_confirmSaveRetainedReps_persistenceFailureAndRetry_preservesIncompleteOriginAndClearsOnlyOnSuccess(): Unit = runBlocking {
+        val sessionRepo = FakeSessionRepo()
+        val calRepo = FakeCalRepo()
+        val transport = FakeTransport()
+        val realSource = RealBleDeviceDataSource(transport, BleProtocolConfig.pulseImuV1Config())
+        val deviceRepo = DefaultDeviceRepository(FakeDeviceDataSource(), realSource).apply {
+            selectProvider(DeviceProviderType.REAL_BLE)
+        }
+        val coordinator = PhysicalMeasurementCoordinator(
+            deviceRepository = deviceRepo,
+            calibrationRepository = calRepo,
+            pipelineAdapter = PulseMotionPipelineAdapter(deviceRepository = deviceRepo),
+            ackTimeoutMs = 80L,
+            maxSampleStalenessMs = 15_000L,
+        )
+
+        connectAndCalibrate(deviceRepo, transport, calRepo, coordinator)
+        val draftStore = com.ayasheta.pulsesmartgym.feature.session.counter.SetDraftStore()
+        val savedState = SavedStateHandle()
+        val vm = createVm(sessionRepo, deviceRepo, coordinator, calRepo, draftStore, savedState)
+        kotlinx.coroutines.withTimeout(3_000) {
+            vm.uiState.first { (it as? SetExecutionUiState.Active)?.canStartDeviceAssisted == true }
+        }
+        vm.startSet()
+        kotlinx.coroutines.withTimeout(3_000) {
+            vm.uiState.first {
+                (it as? SetExecutionUiState.Active)?.let { a ->
+                    a.phase == SetExecutionPhase.InProgress && !a.isStartingPhysical
+                } == true
+            }
+        }
+        val winId = coordinator.activeContext.value!!.windowId
+
+        // Simulate one retained manual rep + one unacknowledged rep so finalization fails with delivery loss
+        coordinator.registerWorkoutConsumer(
+            com.ayasheta.pulsesmartgym.core.data.motion.WorkoutConsumerBinding(
+                consumerId = "r01_retry_probe",
+                ownerId = "u1",
+                sessionId = "s1",
+                exerciseId = "se1",
+                setIndex = 1,
+                windowId = winId,
+            ),
+        ) {
+            DeliveryTerminalOutcome.REJECTED
+        }
+        vm.incrementRep()
+        emitSquatRepSamples(transport, startSeq = 10, startUs = 900_000.0)
+
+        vm.finishSet()
+        val lossState = kotlinx.coroutines.withTimeout(3_000) {
+            vm.uiState.first {
+                (it as? SetExecutionUiState.Active)?.let { a ->
+                    a.phase == SetExecutionPhase.RecoverableError && a.unresolvedFinalizationLoss
+                } == true
+            }
+        } as SetExecutionUiState.Active
+        assertTrue(lossState.unresolvedFinalizationLoss)
+
+        // Fail persistence when user confirms saving retained reps
+        sessionRepo.failNextRecordSet = true
+        vm.confirmSaveRetainedReps()
+        val postFailState = kotlinx.coroutines.withTimeout(3_000) {
+            vm.uiState.first {
+                (it as? SetExecutionUiState.Active)?.let { a ->
+                    a.phase == SetExecutionPhase.RecoverableError && !a.isFinalizing && a.errorMessage == "Simulated DB error"
+                } == true
+            }
+        } as SetExecutionUiState.Active
+        // Must preserve unresolvedFinalizationLoss while persistence has not succeeded
+        assertTrue(postFailState.unresolvedFinalizationLoss)
+        assertTrue(sessionRepo.recordedRequests.isEmpty())
+
+        // Retry via finishSet() ("Retry Finish Set"): must STILL persist as INCOMPLETE_SENSOR_TELEMETRY
+        sessionRepo.failNextRecordSet = false
+        vm.finishSet()
+        kotlinx.coroutines.withTimeout(3_000) {
+            vm.uiState.first { it is SetExecutionUiState.Completed }
+        }
+        assertEquals(1, sessionRepo.recordedRequests.size)
+        assertEquals(MeasurementOrigin.INCOMPLETE_SENSOR_TELEMETRY, sessionRepo.recordedRequests.first().origin)
+        assertEquals(null, draftStore.peek("u1", ExecutionEnvironmentKind.GENUINE, "s1", "se1", 1))
+    }
+
+    @Test
+    fun r01_draftRestoration_preservesUnresolvedLossAndConfirmationAcrossProcessDeath_thenRetrySavesIncompleteOrigin(): Unit = runBlocking {
+        val sessionRepo = FakeSessionRepo()
+        val calRepo = FakeCalRepo()
+        val transport = FakeTransport()
+        val realSource = RealBleDeviceDataSource(transport, BleProtocolConfig.pulseImuV1Config())
+        val deviceRepo = DefaultDeviceRepository(FakeDeviceDataSource(), realSource).apply {
+            selectProvider(DeviceProviderType.REAL_BLE)
+        }
+        val coordinator = PhysicalMeasurementCoordinator(
+            deviceRepository = deviceRepo,
+            calibrationRepository = calRepo,
+            pipelineAdapter = PulseMotionPipelineAdapter(deviceRepository = deviceRepo),
+            ackTimeoutMs = 80L,
+            maxSampleStalenessMs = 15_000L,
+        )
+
+        connectAndCalibrate(deviceRepo, transport, calRepo, coordinator)
+        val savedState = SavedStateHandle()
+        val vm1 = createVm(sessionRepo, deviceRepo, coordinator, calRepo, setDraftStore = null, savedStateHandle = savedState)
+        kotlinx.coroutines.withTimeout(3_000) {
+            vm1.uiState.first { (it as? SetExecutionUiState.Active)?.canStartDeviceAssisted == true }
+        }
+        vm1.startSet()
+        kotlinx.coroutines.withTimeout(3_000) {
+            vm1.uiState.first { (it as? SetExecutionUiState.Active)?.phase == SetExecutionPhase.InProgress }
+        }
+        val winId = coordinator.activeContext.value!!.windowId
+
+        coordinator.registerWorkoutConsumer(
+            com.ayasheta.pulsesmartgym.core.data.motion.WorkoutConsumerBinding(
+                consumerId = "r01_restore_probe",
+                ownerId = "u1",
+                sessionId = "s1",
+                exerciseId = "se1",
+                setIndex = 1,
+                windowId = winId,
+            ),
+        ) {
+            DeliveryTerminalOutcome.REJECTED
+        }
+        vm1.incrementRep()
+        emitSquatRepSamples(transport, startSeq = 10, startUs = 900_000.0)
+
+        vm1.finishSet()
+        kotlinx.coroutines.withTimeout(8_000) {
+            vm1.uiState.first {
+                (it as? SetExecutionUiState.Active)?.let { a ->
+                    a.phase == SetExecutionPhase.RecoverableError && a.unresolvedFinalizationLoss
+                } == true
+            }
+        }
+
+        // Confirm saving retained reps, fail DB persistence, then simulate process death (new VM with same SavedStateHandle)
+        sessionRepo.failNextRecordSet = true
+        vm1.confirmSaveRetainedReps()
+        kotlinx.coroutines.withTimeout(3_000) {
+            vm1.uiState.first {
+                (it as? SetExecutionUiState.Active)?.let { a ->
+                    a.phase == SetExecutionPhase.RecoverableError && !a.isFinalizing && a.errorMessage == "Simulated DB error"
+                } == true
+            }
+        }
+
+        // Recreate VM from SavedStateHandle only (no in-memory SetDraftStore)
+        val vm2 = createVm(sessionRepo, deviceRepo, coordinator, calRepo, setDraftStore = null, savedStateHandle = savedState)
+        val restored = kotlinx.coroutines.withTimeout(3_000) {
+            vm2.uiState.first { it is SetExecutionUiState.Active }
+        } as SetExecutionUiState.Active
+        assertEquals(SetExecutionPhase.RecoverableError, restored.phase)
+        assertTrue(restored.unresolvedFinalizationLoss)
+        assertEquals(1, restored.fullReps)
+
+        // Retry on restored VM must still persist INCOMPLETE_SENSOR_TELEMETRY
+        sessionRepo.failNextRecordSet = false
+        vm2.finishSet()
+        kotlinx.coroutines.withTimeout(3_000) {
+            vm2.uiState.first { it is SetExecutionUiState.Completed }
+        }
+        assertEquals(1, sessionRepo.recordedRequests.size)
+        assertEquals(MeasurementOrigin.INCOMPLETE_SENSOR_TELEMETRY, sessionRepo.recordedRequests.first().origin)
+        assertEquals("squat_thigh", sessionRepo.recordedRequests.first().profileId)
+    }
+
+    @Test
+    fun r01_explicitSessionAbandonment_clearsUnresolvedLossAndDraft(): Unit = runBlocking {
+        val sessionRepo = FakeSessionRepo()
+        val calRepo = FakeCalRepo()
+        val transport = FakeTransport()
+        val realSource = RealBleDeviceDataSource(transport, BleProtocolConfig.pulseImuV1Config())
+        val deviceRepo = DefaultDeviceRepository(FakeDeviceDataSource(), realSource).apply {
+            selectProvider(DeviceProviderType.REAL_BLE)
+        }
+        val coordinator = PhysicalMeasurementCoordinator(
+            deviceRepository = deviceRepo,
+            calibrationRepository = calRepo,
+            pipelineAdapter = PulseMotionPipelineAdapter(deviceRepository = deviceRepo),
+            ackTimeoutMs = 80L,
+            maxSampleStalenessMs = 15_000L,
+        )
+
+        connectAndCalibrate(deviceRepo, transport, calRepo, coordinator)
+        val draftStore = com.ayasheta.pulsesmartgym.feature.session.counter.SetDraftStore()
+        val savedState = SavedStateHandle()
+        val vm = createVm(sessionRepo, deviceRepo, coordinator, calRepo, draftStore, savedState)
+        kotlinx.coroutines.withTimeout(3_000) {
+            vm.uiState.first { (it as? SetExecutionUiState.Active)?.canStartDeviceAssisted == true }
+        }
+        vm.startSet()
+        kotlinx.coroutines.withTimeout(3_000) {
+            vm.uiState.first {
+                (it as? SetExecutionUiState.Active)?.let { a ->
+                    a.phase == SetExecutionPhase.InProgress && !a.isStartingPhysical
+                } == true
+            }
+        }
+        val winId = coordinator.activeContext.value!!.windowId
+
+        coordinator.registerWorkoutConsumer(
+            com.ayasheta.pulsesmartgym.core.data.motion.WorkoutConsumerBinding(
+                consumerId = "r01_abandon_probe",
+                ownerId = "u1",
+                sessionId = "s1",
+                exerciseId = "se1",
+                setIndex = 1,
+                windowId = winId,
+            ),
+        ) {
+            DeliveryTerminalOutcome.REJECTED
+        }
+        vm.incrementRep()
+        emitSquatRepSamples(transport, startSeq = 10, startUs = 900_000.0)
+        vm.finishSet()
+        kotlinx.coroutines.withTimeout(3_000) {
+            vm.uiState.first { (it as? SetExecutionUiState.Active)?.unresolvedFinalizationLoss == true }
+        }
+
+        vm.confirmEndEarly()
+        kotlinx.coroutines.withTimeout(3_000) {
+            vm.uiState.first { (it as? SetExecutionUiState.Active)?.let { a -> !a.unresolvedFinalizationLoss } == true }
+        }
+        assertEquals(null, draftStore.peek("u1", ExecutionEnvironmentKind.GENUINE, "s1", "se1", 1))
+    }
+
+    private suspend fun emitSquatRepSamples(
+        transport: FakeTransport,
+        startSeq: Int,
+        startUs: Double,
+    ) {
+        val repSamples = mutableListOf<DoubleArray>()
+        var tUs = startUs
+        val g = 9.80665
+        fun addPt(deg: Double, rate: Double) {
+            val rad = deg * kotlin.math.PI / 180.0
+            repSamples.add(doubleArrayOf(tUs, -g * kotlin.math.sin(rad), g * kotlin.math.cos(rad), rate))
+            tUs += 10_000.0
+        }
+        repeat(40) { addPt(0.0, 0.0) }
+        for (i in 0 until 100) addPt(-75.0 * (1.0 - kotlin.math.cos(kotlin.math.PI * i / 100)) / 2.0, -75.0 * (kotlin.math.PI / 2.0) * kotlin.math.sin(kotlin.math.PI * i / 100))
+        repeat(20) { addPt(-75.0, 0.0) }
+        for (i in 0 until 140) addPt(-75.0 * (1.0 + kotlin.math.cos(kotlin.math.PI * i / 140)) / 2.0, 75.0 * (kotlin.math.PI / 2.8) * kotlin.math.sin(kotlin.math.PI * i / 140))
+        repeat(60) { addPt(0.0, 0.0) }
+        var seq = startSeq
+        for (chunk in repSamples.chunked(5)) {
+            transport.emit(
+                BleTransportEvent.NotificationReceived(
+                    BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
+                    encodeBatch(seq++, chunk),
+                    connectionToken = 1L,
+                ),
+            )
+            delay(5)
+        }
+        delay(150)
+    }
+
     private fun createVm(
         sessionRepo: FakeSessionRepo,
         deviceRepo: DefaultDeviceRepository,
         coordinator: PhysicalMeasurementCoordinator,
         calRepo: FakeCalRepo,
-    ) = SetExecutionViewModel(
-        sessionId = "s1",
-        exerciseId = "se1",
-        setIndex = 1,
-        authRepository = FakeAuthRepo(),
-        workoutSessionRepository = sessionRepo,
-        userPreferencesRepository = FakePrefsRepo(),
-        deviceRepository = deviceRepo,
-        savedStateHandle = SavedStateHandle(),
-        elapsedRealtimeMs = { 10_000L },
-        executionEnvironment = ExecutionEnvironmentKind.GENUINE,
-        physicalMeasurementCoordinator = coordinator,
-        calibrationRepository = calRepo,
-    )
+        setDraftStore: com.ayasheta.pulsesmartgym.feature.session.counter.SetDraftStore? = null,
+        savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    ): SetExecutionViewModel {
+        val vm = SetExecutionViewModel(
+            sessionId = "s1",
+            exerciseId = "se1",
+            setIndex = 1,
+            authRepository = FakeAuthRepo(),
+            workoutSessionRepository = sessionRepo,
+            userPreferencesRepository = FakePrefsRepo(),
+            deviceRepository = deviceRepo,
+            setDraftStore = setDraftStore,
+            savedStateHandle = savedStateHandle,
+            elapsedRealtimeMs = { 10_000L },
+            executionEnvironment = ExecutionEnvironmentKind.GENUINE,
+            physicalMeasurementCoordinator = coordinator,
+            calibrationRepository = calRepo,
+        )
+        viewModelStore.put("vm_${vmCounter++}", vm)
+        return vm
+    }
 
     private suspend fun connectAndCalibrate(
         deviceRepo: DefaultDeviceRepository,

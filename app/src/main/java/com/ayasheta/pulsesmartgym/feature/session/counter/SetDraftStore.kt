@@ -27,6 +27,12 @@ data class SetExecutionDraft(
     val hadDeviceTracking: Boolean,
     val isManualFallback: Boolean = false,
     val revision: Long = 0L,
+    val unresolvedFinalizationLoss: Boolean = false,
+    val unresolvedLossReason: String? = null,
+    val confirmedIncompleteSave: Boolean = false,
+    val finalizedProfileId: String? = null,
+    val finalizedProfileVersion: Int? = null,
+    val finalizedCalibrationRevision: Long? = null,
 )
 
 class SetDraftStore {
@@ -82,6 +88,7 @@ object SetDraftSavedStateCodec {
     const val MAX_SAVED_EVENT_IDS = 120
     private const val VERSION_V1 = "v1"
     private const val VERSION_V2 = "v2"
+    private const val VERSION_V3 = "v3"
 
     private fun enc(s: String): String =
         s.replace("%", "%25").replace("|", "%7C").replace(";", "%3B").replace(",", "%2C")
@@ -120,7 +127,7 @@ object SetDraftSavedStateCodec {
         }
         val eventsEncoded = draft.acceptedEventIds.joinToString(";") { enc(it) }
         return listOf(
-            VERSION_V2,
+            VERSION_V3,
             enc(draft.ownerId),
             draft.environment.name,
             enc(draft.sessionId),
@@ -139,6 +146,12 @@ object SetDraftSavedStateCodec {
             repsEncoded,
             eventsEncoded,
             draft.revision.coerceAtLeast(0L).toString(),
+            draft.unresolvedFinalizationLoss.toString(),
+            draft.unresolvedLossReason?.let(::enc).orEmpty(),
+            draft.confirmedIncompleteSave.toString(),
+            draft.finalizedProfileId?.let(::enc).orEmpty(),
+            draft.finalizedProfileVersion?.toString().orEmpty(),
+            draft.finalizedCalibrationRevision?.toString().orEmpty(),
         ).joinToString("|")
     }
 
@@ -156,7 +169,9 @@ object SetDraftSavedStateCodec {
         val version = parts.firstOrNull() ?: return null
         val isV1 = version == VERSION_V1 && parts.size == 18
         val isV2 = version == VERSION_V2 && parts.size == 19
-        if (!isV1 && !isV2) return null
+        val isV3 = version == VERSION_V3 && parts.size == 25
+        val hasExtendedRepFields = isV2 || isV3
+        if (!isV1 && !isV2 && !isV3) return null
         val ownerId = dec(parts[1])
         if (ownerId != expectedOwnerId) return null
         val env = runCatching { ExecutionEnvironmentKind.valueOf(parts[2]) }.getOrNull() ?: return null
@@ -172,10 +187,32 @@ object SetDraftSavedStateCodec {
         val fullReps = parts[7].toIntOrNull() ?: return null
         val partialReps = parts[8].toIntOrNull() ?: return null
         if (fullReps < 0 || partialReps < 0) return null
-        val revision = if (isV2) {
+        val revision = if (hasExtendedRepFields) {
             parts[18].toLongOrNull()?.takeIf { it >= 0L } ?: return null
         } else {
             0L
+        }
+        val unresolvedFinalizationLoss = if (isV3) {
+            parts[19].toBooleanStrictOrNull() ?: return null
+        } else {
+            false
+        }
+        val unresolvedLossReason = if (isV3 && parts[20].isNotEmpty()) dec(parts[20]) else null
+        val confirmedIncompleteSave = if (isV3) {
+            parts[21].toBooleanStrictOrNull() ?: return null
+        } else {
+            false
+        }
+        val finalizedProfileId = if (isV3 && parts[22].isNotEmpty()) dec(parts[22]) else null
+        val finalizedProfileVersion = if (isV3 && parts[23].isNotEmpty()) {
+            parts[23].toIntOrNull()?.takeIf { it > 0 } ?: return null
+        } else {
+            null
+        }
+        val finalizedCalibrationRevision = if (isV3 && parts[24].isNotEmpty()) {
+            parts[24].toLongOrNull()?.takeIf { it >= 0L } ?: return null
+        } else {
+            null
         }
         val origin = runCatching { MeasurementOrigin.valueOf(parts[9]) }.getOrNull() ?: return null
         val load = if (parts[10].isEmpty()) {
@@ -198,7 +235,7 @@ object SetDraftSavedStateCodec {
             for (token in repTokens) {
                 val f = token.split(",")
                 if (isV1 && f.size != 8 && f.size != 9) return null
-                if (isV2 && f.size != 18) return null
+                if (hasExtendedRepFields && f.size != 18) return null
                 val cls = runCatching { RepClassification.valueOf(f[1]) }.getOrNull() ?: return null
                 val dur = if (f[2].isEmpty()) null else f[2].toLongOrNull() ?: return null
                 val con = if (f[3].isEmpty()) null else f[3].toLongOrNull() ?: return null
@@ -214,35 +251,35 @@ object SetDraftSavedStateCodec {
                 if (lin != null && (!lin.isFinite() || lin < 0.0)) return null
                 if (accel != null && (!accel.isFinite() || accel < 0.0)) return null
 
-                val eventId = if (isV2 && f[9].isNotEmpty()) dec(f[9]) else null
-                val repWinId = if (isV2 && f[10].isNotEmpty()) dec(f[10]) else null
-                val connGen = if (isV2 && f[11].isNotEmpty()) {
+                val eventId = if (hasExtendedRepFields && f[9].isNotEmpty()) dec(f[9]) else null
+                val repWinId = if (hasExtendedRepFields && f[10].isNotEmpty()) dec(f[10]) else null
+                val connGen = if (hasExtendedRepFields && f[11].isNotEmpty()) {
                     f[11].toLongOrNull()?.takeIf { it >= 0L } ?: return null
                 } else {
                     null
                 }
-                val streamEpoch = if (isV2 && f[12].isNotEmpty()) {
+                val streamEpoch = if (hasExtendedRepFields && f[12].isNotEmpty()) {
                     f[12].toLongOrNull()?.takeIf { it >= 0L } ?: return null
                 } else {
                     null
                 }
-                val profileId = if (isV2 && f[13].isNotEmpty()) dec(f[13]) else null
-                val profileVer = if (isV2 && f[14].isNotEmpty()) {
+                val profileId = if (hasExtendedRepFields && f[13].isNotEmpty()) dec(f[13]) else null
+                val profileVer = if (hasExtendedRepFields && f[14].isNotEmpty()) {
                     f[14].toIntOrNull()?.takeIf { it > 0 } ?: return null
                 } else {
                     null
                 }
-                val calRev = if (isV2 && f[15].isNotEmpty()) {
+                val calRev = if (hasExtendedRepFields && f[15].isNotEmpty()) {
                     f[15].toLongOrNull()?.takeIf { it >= 0L } ?: return null
                 } else {
                     null
                 }
-                val recordedAt = if (isV2 && f[16].isNotEmpty()) {
+                val recordedAt = if (hasExtendedRepFields && f[16].isNotEmpty()) {
                     f[16].toLongOrNull()?.takeIf { it >= 0L } ?: return null
                 } else {
                     null
                 }
-                val metricDef = if (isV2 && f[17].isNotEmpty()) dec(f[17]) else null
+                val metricDef = if (hasExtendedRepFields && f[17].isNotEmpty()) dec(f[17]) else null
 
                 parsedReps.add(
                     RepMeasurement(
@@ -309,6 +346,12 @@ object SetDraftSavedStateCodec {
             hadDeviceTracking = hadDevice,
             isManualFallback = fallback,
             revision = revision,
+            unresolvedFinalizationLoss = unresolvedFinalizationLoss,
+            unresolvedLossReason = unresolvedLossReason,
+            confirmedIncompleteSave = confirmedIncompleteSave,
+            finalizedProfileId = finalizedProfileId,
+            finalizedProfileVersion = finalizedProfileVersion,
+            finalizedCalibrationRevision = finalizedCalibrationRevision,
         )
     }
 }

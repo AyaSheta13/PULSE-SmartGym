@@ -185,6 +185,7 @@ class SetExecutionViewModel(
     private val trackingPausedReasonFlow = MutableStateFlow<String?>(null)
     private val unresolvedFinalizationLossFlow = MutableStateFlow(false)
     private val unresolvedLossReasonFlow = MutableStateFlow<String?>(null)
+    private val confirmedSaveIncompleteFlow = MutableStateFlow(false)
     private val ledgerLock = Any()
     private val physicalReadinessFlow = MutableStateFlow<PhysicalReadinessResult?>(null)
 
@@ -501,7 +502,7 @@ class SetExecutionViewModel(
                                         statuses.activeWindowId != null && it.windowId == statuses.activeWindowId
                                     } ?: LiveMotionChartState(),
                                     isStartingPhysical = startingPhysical,
-                                    isFinalizing = statuses.isFinalizing,
+                                    isFinalizing = statuses.isFinalizing && effectivePhase != SetExecutionPhase.RecoverableError,
                                     trackingPausedReason = statuses.trackingPausedReason,
                                     unresolvedFinalizationLoss = statuses.unresolvedFinalizationLoss,
                                 )
@@ -809,6 +810,47 @@ class SetExecutionViewModel(
                 val safeStart = restored.setStartedAtElapsedMs.coerceAtMost(nowElapsed)
                 savedStateHandle[startElapsedKey] = safeStart
             }
+            unresolvedFinalizationLossFlow.value = restored.unresolvedFinalizationLoss
+            unresolvedLossReasonFlow.value = restored.unresolvedLossReason
+            confirmedSaveIncompleteFlow.value = restored.confirmedIncompleteSave
+            if (restored.unresolvedFinalizationLoss || restored.confirmedIncompleteSave) {
+                finalizedWindowContext = TrackingWindowContext(
+                    ownerId = ownerId,
+                    sessionId = sessionId,
+                    exerciseId = exerciseId,
+                    sourceExerciseId = "",
+                    setIndex = setIndex,
+                    windowId = restored.trackingWindowId,
+                    connectionGeneration = restored.repRecords.firstOrNull()?.connectionGeneration ?: 0L,
+                    streamEpoch = restored.repRecords.firstOrNull()?.streamEpoch ?: 0L,
+                    profileId = restored.finalizedProfileId
+                        ?: restored.repRecords.firstOrNull()?.profileId
+                        ?: "",
+                    profileVersion = restored.finalizedProfileVersion
+                        ?: restored.repRecords.firstOrNull()?.profileVersion
+                        ?: 1,
+                    calibrationRevision = restored.finalizedCalibrationRevision
+                        ?: restored.repRecords.firstOrNull()?.calibrationRevision
+                        ?: 0L,
+                    origin = MeasurementOrigin.INCOMPLETE_SENSOR_TELEMETRY,
+                    startedAtMs = restored.setStartedAtElapsedMs,
+                )
+                if (phaseFlow.value == SetExecutionPhase.InProgress ||
+                    phaseFlow.value == SetExecutionPhase.TrackingPaused
+                ) {
+                    phaseFlow.value = SetExecutionPhase.RecoverableError
+                    savedStateHandle[phaseKey] = SetExecutionPhase.RecoverableError.name
+                }
+                if (errorMessageFlow.value == null) {
+                    errorMessageFlow.value = if (restored.confirmedIncompleteSave) {
+                        "Saving retained incomplete telemetry did not finish. Tap 'Retry Finish Set' or 'Save Retained Reps' to retry."
+                    } else {
+                        (restored.unresolvedLossReason
+                            ?: "A completed repetition did not finish acknowledging.") +
+                            " Some measurements may be missing. Tap 'Save Retained Reps' to save retained repetitions."
+                    }
+                }
+            }
         }
     }
 
@@ -816,18 +858,21 @@ class SetExecutionViewModel(
         val ownerId = activeOwnerId ?: return
         val ledger = ledgerFlow.value
         val nextRev = ++draftRevision
+        val finalizedCtx = finalizedWindowContext
         val draft = SetExecutionDraft(
             ownerId = ownerId,
             environment = executionEnvironment,
             sessionId = sessionId,
             exerciseId = exerciseId,
             setIndex = setIndex,
-            trackingWindowId = activeCoordinatorWindowId ?: trackingWindowId,
+            trackingWindowId = activeCoordinatorWindowId ?: finalizedCtx?.windowId ?: trackingWindowId,
             fullReps = fullRepsFlow.value,
             partialReps = partialRepsFlow.value,
             repRecords = ledger,
             acceptedEventIds = seenEventIds.toSet(),
             origin = when {
+                unresolvedFinalizationLossFlow.value || confirmedSaveIncompleteFlow.value ->
+                    MeasurementOrigin.INCOMPLETE_SENSOR_TELEMETRY
                 isFallbackManualFlow.value -> MeasurementOrigin.MANUAL_CORRECTION
                 isDeviceAssistedFlow.value && executionEnvironment == ExecutionEnvironmentKind.DEMO ->
                     MeasurementOrigin.SIMULATED_TELEMETRY
@@ -845,6 +890,12 @@ class SetExecutionViewModel(
             hadDeviceTracking = isDeviceAssistedFlow.value,
             isManualFallback = isFallbackManualFlow.value,
             revision = nextRev,
+            unresolvedFinalizationLoss = unresolvedFinalizationLossFlow.value,
+            unresolvedLossReason = unresolvedLossReasonFlow.value,
+            confirmedIncompleteSave = confirmedSaveIncompleteFlow.value,
+            finalizedProfileId = finalizedCtx?.profileId?.takeIf { it.isNotBlank() },
+            finalizedProfileVersion = finalizedCtx?.profileVersion?.takeIf { it > 0 },
+            finalizedCalibrationRevision = finalizedCtx?.calibrationRevision?.takeIf { it >= 0L },
         )
         savedStateHandle[draftJsonKey] = SetDraftSavedStateCodec.encode(draft)
         setDraftStore?.put(draft)
@@ -873,6 +924,7 @@ class SetExecutionViewModel(
         trackingPausedReasonFlow.value = null
         unresolvedFinalizationLossFlow.value = false
         unresolvedLossReasonFlow.value = null
+        confirmedSaveIncompleteFlow.value = false
         isDeviceAssistedFlow.value = true
         savedStateHandle[deviceAssistedKey] = true
         val startTime = savedStateHandle.get<Long>(startElapsedKey) ?: elapsedRealtimeMs()
@@ -1289,6 +1341,19 @@ class SetExecutionViewModel(
         // R01: If the measurement window already closed with unresolved delivery loss,
         // Retry Finish Set must NEVER silently drop the loss or bypass explicit confirmation.
         if (unresolvedFinalizationLossFlow.value && activeCoordinatorWindowId == null) {
+            if (confirmedSaveIncompleteFlow.value) {
+                errorMessageFlow.value = null
+                isFinalizingFlow.value = true
+                viewModelScope.launch {
+                    saveCompletedSet(
+                        current = current,
+                        ownerId = ownerId,
+                        ownedCtx = finalizedWindowContext ?: activeWindowContext,
+                        incompleteMeasurements = true,
+                    )
+                }
+                return
+            }
             phaseFlow.value = SetExecutionPhase.RecoverableError
             savedStateHandle[phaseKey] = SetExecutionPhase.RecoverableError.name
             errorMessageFlow.value =
@@ -1319,6 +1384,7 @@ class SetExecutionViewModel(
                     isFinalizingFlow.value = false
                     unresolvedFinalizationLossFlow.value = true
                     unresolvedLossReasonFlow.value = finishRes.failureReason
+                    confirmedSaveIncompleteFlow.value = false
                     phaseFlow.value = SetExecutionPhase.RecoverableError
                     savedStateHandle[phaseKey] = SetExecutionPhase.RecoverableError.name
                     errorMessageFlow.value = (finishRes.failureReason
@@ -1333,17 +1399,20 @@ class SetExecutionViewModel(
                 current = current,
                 ownerId = ownerId,
                 ownedCtx = ownedCtx,
-                incompleteMeasurements = false,
+                incompleteMeasurements = confirmedSaveIncompleteFlow.value || unresolvedFinalizationLossFlow.value,
             )
         }
     }
 
     fun confirmSaveRetainedReps() {
         val current = _uiState.value as? SetExecutionUiState.Active ?: return
-        if (!current.unresolvedFinalizationLoss || isFinalizingFlow.value || phaseFlow.value == SetExecutionPhase.Saving) return
+        if ((!current.unresolvedFinalizationLoss && !confirmedSaveIncompleteFlow.value) ||
+            isFinalizingFlow.value ||
+            phaseFlow.value == SetExecutionPhase.Saving
+        ) return
         val ownerId = activeOwnerId ?: return
-        unresolvedFinalizationLossFlow.value = false
-        unresolvedLossReasonFlow.value = null
+        confirmedSaveIncompleteFlow.value = true
+        persistDraft()
         errorMessageFlow.value = null
         isFinalizingFlow.value = true
         viewModelScope.launch {
@@ -1434,7 +1503,12 @@ class SetExecutionViewModel(
             isFinalizingFlow.value = false
             when (outcome) {
                 is SetSubmissionOutcome.Success -> {
+                    unresolvedFinalizationLossFlow.value = false
+                    unresolvedLossReasonFlow.value = null
+                    confirmedSaveIncompleteFlow.value = false
+                    finalizedWindowContext = null
                     setDraftStore?.consume(ownerId, executionEnvironment, sessionId, exerciseId, setIndex)
+                    savedStateHandle.remove<String>(draftJsonKey)
                     savedStateHandle[completedKey] = true
                     savedStateHandle[completedRestStartedKey] = outcome.hasRestStarted
                     savedStateHandle[completedRestErrorKey] = outcome.restErrorMessage
@@ -1457,6 +1531,10 @@ class SetExecutionViewModel(
                     )
                 }
                 is SetSubmissionOutcome.AlreadyCompleted -> {
+                    unresolvedFinalizationLossFlow.value = false
+                    unresolvedLossReasonFlow.value = null
+                    confirmedSaveIncompleteFlow.value = false
+                    finalizedWindowContext = null
                     phaseFlow.value = SetExecutionPhase.InProgress
                     savedStateHandle[phaseKey] = SetExecutionPhase.InProgress.name
                     errorMessageFlow.value = "Set ${outcome.setIndex} was already recorded."
@@ -1465,6 +1543,7 @@ class SetExecutionViewModel(
                     phaseFlow.value = SetExecutionPhase.RecoverableError
                     savedStateHandle[phaseKey] = SetExecutionPhase.RecoverableError.name
                     errorMessageFlow.value = outcome.message
+                    persistDraft()
                 }
                 SetSubmissionOutcome.OwnerChanged -> Unit
             }
@@ -1490,7 +1569,12 @@ class SetExecutionViewModel(
             cancelOwnedCoordinatorWindow()
             when (val res = workoutSessionRepository.endSessionEarly(ownerId, sessionId)) {
                 is DomainResult.Success -> {
+                    unresolvedFinalizationLossFlow.value = false
+                    unresolvedLossReasonFlow.value = null
+                    confirmedSaveIncompleteFlow.value = false
+                    finalizedWindowContext = null
                     setDraftStore?.consume(ownerId, executionEnvironment, sessionId, exerciseId, setIndex)
+                    savedStateHandle.remove<String>(draftJsonKey)
                     isEndingEarlyFlow.value = false
                     showEndEarlyFlow.value = false
                 }
