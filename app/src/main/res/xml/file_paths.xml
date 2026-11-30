@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="ble_captures" path="ble_captures/" />
+    <cache-path name="capture_exports" path="capture_exports/" />
+</paths>

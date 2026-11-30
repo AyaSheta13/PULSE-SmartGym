@@ -1,0 +1,405 @@
+{
+  "source_firmware": "firmware/pulse_esp32_ble/pulse_esp32_ble.ino",
+  "source_firmware_sha256": "35876106eb3ff429156c740583faea57a6c0cbf019d59bcc01723ee46818ba24",
+  "fixtures": [
+    {
+      "id": "single_stationary_calibrated",
+      "source": "firmware-derived (pulse_esp32_ble.ino ImuPacketHeader + ImuSingleSample)",
+      "hex": "09 01 01 00 40 42 0F 00 00 00 00 00 00 40 00 00 00 00 00 00",
+      "length_bytes": 20,
+      "expected": {
+        "version": 1,
+        "is_batch": false,
+        "gyro_cal_applied": true,
+        "sample_count": 1,
+        "seq": 1,
+        "t0_us": 1000000,
+        "az_mps2": 9.80665
+      }
+    },
+    {
+      "id": "batch_2_samples_negative_axes",
+      "source": "firmware-derived (pulse_esp32_ble.ino ImuPacketHeader + 2x ImuBatchSample)",
+      "hex": "89 02 2A 00 A0 25 26 00 00 00 00 E0 00 F0 6D 37 71 FD 89 01 E2 FA 10 27 00 C0 00 08 00 C0 1E 05 C4 F5 8F 02",
+      "length_bytes": 36,
+      "expected": {
+        "version": 1,
+        "is_batch": true,
+        "sample_count": 2,
+        "seq": 42,
+        "t0_us": 2500000,
+        "sample0_ax_mps2": -4.90332,
+        "sample0_gz_dps": -10.0,
+        "sample1_dt_us": 10000,
+        "sample1_az_mps2": -9.80665,
+        "sample1_gx_dps": 10.0
+      }
+    },
+    {
+      "id": "batch_5_samples_mtu247",
+      "source": "firmware-derived (pulse_esp32_ble.ino ImuPacketHeader + 5x ImuBatchSample)",
+      "hex": "89 05 64 00 40 4B 4C 00 00 00 64 00 38 FF 00 40 0A 00 EC FF 1E 00 10 27 C8 00 D4 FE AC 3F 19 00 D8 FF 3C 00 20 4E 2C 01 70 FE 48 3F 32 00 C4 FF 5A 00 30 75 90 01 0C FE E4 3E 4B 00 B0 FF 78 00 40 9C F4 01 A8 FD 80 3E 64 00 9C FF 96 00",
+      "length_bytes": 78,
+      "expected": {
+        "version": 1,
+        "is_batch": true,
+        "sample_count": 5,
+        "seq": 100,
+        "t0_us": 5000000,
+        "last_dt_us": 40000
+      }
+    },
+    {
+      "id": "status_ready_calibrated_streaming",
+      "source": "firmware-derived (pulse_esp32_ble.ino StatusPacket)",
+      "hex": "13 68 00 00 00 00 D3 FF 78 00 F1 FF 10 27 F7 00 3C 3C 00 00",
+      "length_bytes": 20,
+      "expected": {
+        "imu_ok": true,
+        "gyro_cal": true,
+        "streaming": true,
+        "who_am_i": "0x68",
+        "gyro_bias_dps": [
+          -0.45,
+          1.2,
+          -0.15
+        ],
+        "rate_hz": 100.0,
+        "mtu": 247,
+        "uptime_ms": 15420
+      }
+    },
+    {
+      "id": "status_calibrating_in_progress",
+      "source": "firmware-derived (pulse_esp32_ble.ino StatusPacket CALIBRATING)",
+      "hex": "15 68 00 00 00 00 00 00 00 00 00 00 10 27 F7 00 B0 04 00 00",
+      "length_bytes": 20,
+      "expected": {
+        "imu_ok": true,
+        "calibrating": true,
+        "gyro_cal": false,
+        "streaming": true
+      }
+    },
+    {
+      "id": "imu_error_and_saturation_flags",
+      "source": "firmware-derived (pulse_esp32_ble.ino DATA_FLAG_IMU_ERR|DATA_FLAG_SAT)",
+      "hex": "31 01 C8 00 40 54 89 00 FF 7F 01 80 00 00 FF 7F 00 00 01 80",
+      "length_bytes": 20,
+      "expected": {
+        "imu_error": true,
+        "saturated": true,
+        "ax_raw": 32767,
+        "ay_raw": -32767
+      }
+    },
+    {
+      "id": "sequence_rollover_65535_to_0",
+      "source": "firmware-derived (pulse_esp32_ble.ino uint16 seq wrap)",
+      "hex_seq_65535": "09 01 FF FF 80 96 98 00 00 00 00 00 00 40 00 00 00 00 00 00",
+      "hex_seq_0": "09 01 00 00 90 BD 98 00 00 00 00 00 00 40 00 00 00 00 00 00",
+      "expected": {
+        "seq_before": 65535,
+        "seq_after": 0,
+        "dt_us": 10000
+      }
+    },
+    {
+      "id": "timestamp_rollover_uint32",
+      "source": "firmware-derived (pulse_esp32_ble.ino uint32 t0_us wrap)",
+      "hex_before_wrap": "09 01 F4 01 00 F0 FF FF 00 00 00 00 00 40 00 00 00 00 00 00",
+      "hex_after_wrap": "09 01 F5 01 10 17 00 00 00 00 00 00 00 40 00 00 00 00 00 00",
+      "expected": {
+        "t0_before": 4294963200,
+        "t0_after": 5904,
+        "unwrapped_dt_us": 10000
+      }
+    },
+    {
+      "id": "malformed_truncated_10_bytes",
+      "source": "firmware-derived negative fixture",
+      "hex": "09 01 01 00 40 42 0F 00 00 00",
+      "length_bytes": 10,
+      "expected": {
+        "rejected": true,
+        "reason": "Payload shorter than 20B single-sample packet"
+      }
+    },
+    {
+      "id": "malformed_batch_count_mismatch",
+      "source": "firmware-derived negative fixture (IS_BATCH=1, count=3, len=20)",
+      "hex": "89 03 01 00 40 42 0F 00 00 00 00 00 00 40 00 00 00 00 00 00",
+      "length_bytes": 20,
+      "expected": {
+        "rejected": true,
+        "reason": "Expected 8 + 3*14 = 50 bytes, got 20"
+      }
+    },
+    {
+      "id": "batch_3_samples_50_bytes",
+      "characteristic": "imu_data",
+      "valid": true,
+      "hex": "89 03 C8 00 C0 C6 2D 00 00 00 64 00 9C FF 00 40 83 00 00 00 7D FF 10 27 C8 00 38 FF 80 3E 06 01 83 00 FA FE 20 4E 2C 01 D4 FE 8C 3C 89 01 06 01 77 FE",
+      "length_bytes": 50,
+      "expected": {
+        "version": 1,
+        "is_batch": true,
+        "sample_count": 3,
+        "seq": 200,
+        "t0_us": 3000000,
+        "dt_us_list": [
+          0,
+          10000,
+          20000
+        ]
+      }
+    },
+    {
+      "id": "batch_4_samples_64_bytes",
+      "characteristic": "imu_data",
+      "valid": true,
+      "hex": "89 04 C9 00 00 09 3D 00 00 00 00 00 00 00 00 40 00 00 00 00 00 00 10 27 32 00 CE FF 00 40 0A 00 F6 FF 05 00 20 4E 64 00 9C FF 00 40 14 00 EC FF 0A 00 30 75 96 00 6A FF 00 40 1E 00 E2 FF 0F 00",
+      "length_bytes": 64,
+      "expected": {
+        "version": 1,
+        "is_batch": true,
+        "sample_count": 4,
+        "seq": 201,
+        "t0_us": 4000000,
+        "dt_us_list": [
+          0,
+          10000,
+          20000,
+          30000
+        ]
+      }
+    },
+    {
+      "id": "malformed_invalid_version_2",
+      "characteristic": "imu_data",
+      "valid": false,
+      "hex": "0A 01 01 00 40 42 0F 00 00 00 00 00 00 40 00 00 00 00 00 00",
+      "length_bytes": 20,
+      "expected": {
+        "error": "unsupported_version",
+        "version": 2
+      }
+    },
+    {
+      "id": "malformed_invalid_sample_count_0",
+      "characteristic": "imu_data",
+      "valid": false,
+      "hex": "09 00 01 00 40 42 0F 00 00 00 00 00 00 40 00 00 00 00 00 00",
+      "length_bytes": 20,
+      "expected": {
+        "error": "invalid_sample_count"
+      }
+    },
+    {
+      "id": "malformed_invalid_sample_count_6",
+      "characteristic": "imu_data",
+      "valid": false,
+      "hex": "89 06 01 00 40 42 0F 00 00 00 00 00 00 00 00 40 00 00 00 00 00 00 10 27 00 00 00 00 00 40 00 00 00 00 00 00 20 4E 00 00 00 00 00 40 00 00 00 00 00 00 30 75 00 00 00 00 00 40 00 00 00 00 00 00 40 9C 00 00 00 00 00 40 00 00 00 00 00 00 50 C3 00 00 00 00 00 40 00 00 00 00 00 00",
+      "length_bytes": 92,
+      "expected": {
+        "error": "invalid_sample_count"
+      }
+    },
+    {
+      "id": "malformed_batch_flag_1_with_count_1",
+      "characteristic": "imu_data",
+      "valid": false,
+      "hex": "89 01 01 00 40 42 0F 00 00 00 00 00 00 00 00 40 00 00 00 00 00 00",
+      "length_bytes": 22,
+      "expected": {
+        "error": "invalid_batch_combination"
+      }
+    },
+    {
+      "id": "malformed_batch_flag_0_with_count_2",
+      "characteristic": "imu_data",
+      "valid": false,
+      "hex": "09 02 01 00 40 42 0F 00 00 00 00 00 00 00 00 40 00 00 00 00 00 00 10 27 00 00 00 00 00 40 00 00 00 00 00 00",
+      "length_bytes": 36,
+      "expected": {
+        "error": "invalid_batch_combination"
+      }
+    },
+    {
+      "id": "malformed_trailing_bytes_21",
+      "characteristic": "imu_data",
+      "valid": false,
+      "hex": "09 01 01 00 40 42 0F 00 00 00 00 00 00 40 00 00 00 00 00 00 AA",
+      "length_bytes": 21,
+      "expected": {
+        "error": "invalid_length"
+      }
+    },
+    {
+      "id": "malformed_trailing_bytes_37",
+      "characteristic": "imu_data",
+      "valid": false,
+      "hex": "89 02 02 00 40 42 0F 00 00 00 00 00 00 00 00 40 00 00 00 00 00 00 10 27 00 00 00 00 00 40 00 00 00 00 00 00 BB",
+      "length_bytes": 37,
+      "expected": {
+        "error": "invalid_length"
+      }
+    },
+    {
+      "id": "single_min_max_signed_axes",
+      "characteristic": "imu_data",
+      "valid": true,
+      "hex": "09 01 2C 01 40 4B 4C 00 FF 7F 00 80 FF 7F 00 80 FF 7F 00 80",
+      "length_bytes": 20,
+      "expected": {
+        "seq": 300,
+        "ax_raw": 32767,
+        "ay_raw": -32768,
+        "az_raw": 32767,
+        "gx_raw": -32768,
+        "gy_raw": 32767,
+        "gz_raw": -32768
+      }
+    },
+    {
+      "id": "status_all_flags_set",
+      "characteristic": "control_status",
+      "valid": true,
+      "hex": "FF 70 03 00 05 00 88 FF 2D 00 36 01 10 27 F7 00 40 E2 01 00",
+      "length_bytes": 20,
+      "expected": {
+        "status_flags": 255,
+        "imu_ok": true,
+        "gyro_cal": true,
+        "calibrating": true,
+        "cal_motion_err": true,
+        "streaming": true,
+        "raw_mode": true,
+        "non_std_whoami": true,
+        "sat_seen": true,
+        "who_am_i": 112,
+        "i2c_error_count": 3,
+        "dropped_packets": 5,
+        "gyro_bias_dps": [
+          -1.2,
+          0.45,
+          3.1
+        ],
+        "actual_rate_hz": 100.0,
+        "negotiated_mtu": 247,
+        "uptime_ms": 123456
+      }
+    },
+    {
+      "id": "status_calibration_sequence_success_and_motion_reject",
+      "characteristic": "control_status_sequence",
+      "valid": true,
+      "packets": [
+        "17 68 00 00 00 00 D3 FF 78 00 F1 FF 10 27 F7 00 10 27 00 00",
+        "1B 68 00 00 00 00 D3 FF 78 00 F1 FF 10 27 F7 00 EC 2C 00 00",
+        "13 68 00 00 00 00 CE FF 76 00 F4 FF 10 27 F7 00 98 3A 00 00"
+      ],
+      "expected": {
+        "step_1_calibrating_with_prior_cal": true,
+        "step_2_motion_rejected_despite_prior_cal": true,
+        "step_3_latest_cal_succeeded": true
+      }
+    },
+    {
+      "id": "stream_duplicate_and_out_of_order",
+      "characteristic": "imu_data_sequence",
+      "valid": true,
+      "packets": [
+        "09 01 0A 00 40 42 0F 00 00 00 00 00 00 40 00 00 00 00 00 00",
+        "09 01 0C 00 60 90 0F 00 00 00 00 00 00 40 00 00 00 00 00 00",
+        "09 01 0B 00 50 69 0F 00 00 00 00 00 00 40 00 00 00 00 00 00",
+        "09 01 0C 00 60 90 0F 00 00 00 00 00 00 40 00 00 00 00 00 00"
+      ],
+      "expected": {
+        "duplicates": 1,
+        "out_of_order": 1,
+        "gaps": 1
+      }
+    },
+    {
+      "id": "stream_missing_packets_gap",
+      "characteristic": "imu_data_sequence",
+      "valid": true,
+      "packets": [
+        "09 01 14 00 80 84 1E 00 00 00 00 00 00 40 00 00 00 00 00 00",
+        "09 01 17 00 B0 F9 1E 00 00 00 00 00 00 40 00 00 00 00 00 00"
+      ],
+      "expected": {
+        "missing_packets": 2
+      }
+    },
+    {
+      "id": "stream_rst_sequence_reset",
+      "characteristic": "imu_data_sequence",
+      "valid": true,
+      "packets": [
+        "09 01 32 00 40 4B 4C 00 00 00 00 00 00 40 00 00 00 00 00 00",
+        "09 01 00 00 50 72 4C 00 00 00 00 00 00 40 00 00 00 00 00 00"
+      ],
+      "expected": {
+        "reset_expected": true,
+        "missing_after_rst": 0
+      }
+    },
+    {
+      "id": "stream_reconnection_epoch",
+      "characteristic": "imu_data_sequence",
+      "valid": true,
+      "packets": [
+        "09 01 05 00 40 42 0F 00 00 00 00 00 00 40 00 00 00 00 00 00",
+        "09 01 05 00 40 42 0F 00 00 00 00 00 00 40 00 00 00 00 00 00"
+      ],
+      "expected": {
+        "new_connection_generation": true,
+        "duplicates": 0
+      }
+    },
+    {
+      "id": "stream_firmware_reboot",
+      "characteristic": "imu_data_and_status",
+      "valid": true,
+      "status_before": "13 68 00 00 00 00 00 00 00 00 00 00 10 27 F7 00 60 EA 00 00",
+      "packet_before": "09 01 64 00 00 87 93 03 00 00 00 00 00 40 00 00 00 00 00 00",
+      "status_after": "11 68 00 00 00 00 00 00 00 00 00 00 10 27 F7 00 F4 01 00 00",
+      "packet_after": "09 01 00 00 20 A1 07 00 00 00 00 00 00 40 00 00 00 00 00 00",
+      "expected": {
+        "reboot_detected": true
+      }
+    },
+    {
+      "id": "batch_timestamp_rollover_within_batch",
+      "characteristic": "imu_data",
+      "valid": true,
+      "hex": "89 03 F4 01 00 F0 FF FF 00 00 00 00 00 00 00 40 00 00 00 00 00 00 10 27 0A 00 00 00 00 40 00 00 00 00 00 00 20 4E 14 00 00 00 00 40 00 00 00 00 00 00",
+      "length_bytes": 50,
+      "expected": {
+        "t0_us": 4294963200,
+        "sample_raw_timestamps_us": [
+          4294963200,
+          5904,
+          15904
+        ],
+        "unwrapped_deltas_us": [
+          0,
+          10000,
+          20000
+        ]
+      }
+    },
+    {
+      "id": "malformed_non_monotonic_batch_offsets",
+      "characteristic": "imu_data",
+      "valid": false,
+      "hex": "89 03 F5 01 40 42 0F 00 00 00 00 00 00 00 00 40 00 00 00 00 00 00 10 27 0A 00 00 00 00 40 00 00 00 00 00 00 88 13 14 00 00 00 00 40 00 00 00 00 00 00",
+      "length_bytes": 50,
+      "expected": {
+        "error": "non_monotonic_batch_offset"
+      }
+    }
+  ]
+}

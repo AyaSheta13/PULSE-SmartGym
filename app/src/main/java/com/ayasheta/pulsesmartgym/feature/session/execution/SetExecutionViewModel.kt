@@ -6,6 +6,16 @@ import androidx.lifecycle.viewModelScope
 import com.ayasheta.pulsesmartgym.core.data.device.DeviceEventNormalizer
 import com.ayasheta.pulsesmartgym.core.data.device.FakeDeviceDataSource
 import com.ayasheta.pulsesmartgym.core.data.device.NormalizedRepResult
+import com.ayasheta.pulsesmartgym.core.data.motion.DeliveryTerminalOutcome
+import com.ayasheta.pulsesmartgym.core.data.motion.LiveMotionChartState
+import com.ayasheta.pulsesmartgym.core.data.motion.PhysicalMeasurementCoordinator
+import com.ayasheta.pulsesmartgym.core.data.motion.PhysicalReadinessResult
+import com.ayasheta.pulsesmartgym.core.data.motion.ReconnectWindowResult
+import com.ayasheta.pulsesmartgym.core.data.motion.StartWindowResult
+import com.ayasheta.pulsesmartgym.core.data.motion.TrackingWindowContext
+import com.ayasheta.pulsesmartgym.core.data.motion.WindowHealthEvent
+import com.ayasheta.pulsesmartgym.core.data.motion.WindowLifecycleStatus
+import com.ayasheta.pulsesmartgym.core.data.motion.WorkoutConsumerBinding
 import com.ayasheta.pulsesmartgym.core.designsystem.component.chips.PulseBluetoothChipStatus
 import com.ayasheta.pulsesmartgym.core.model.common.DomainResult
 import com.ayasheta.pulsesmartgym.core.model.common.WeightLoad
@@ -23,8 +33,12 @@ import com.ayasheta.pulsesmartgym.core.model.device.TrackingMode
 import com.ayasheta.pulsesmartgym.core.model.exercise.ExerciseTrackingCatalog
 import com.ayasheta.pulsesmartgym.core.model.profile.AuthState
 import com.ayasheta.pulsesmartgym.core.model.repository.AuthRepository
+import com.ayasheta.pulsesmartgym.core.model.repository.CalibrationRepository
 import com.ayasheta.pulsesmartgym.core.model.repository.UserPreferencesRepository
 import com.ayasheta.pulsesmartgym.core.model.repository.WorkoutSessionRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 import com.ayasheta.pulsesmartgym.core.model.session.RecordSetRequest
 import com.ayasheta.pulsesmartgym.core.model.session.SessionStatus
 import com.ayasheta.pulsesmartgym.core.model.session.WorkoutSession
@@ -42,8 +56,10 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -62,6 +78,8 @@ class SetExecutionViewModel(
     private val executionEnvironment: ExecutionEnvironmentKind = ExecutionEnvironmentKind.GENUINE,
     private val initialPhase: SetExecutionPhase = SetExecutionPhase.Ready,
     private val forceManualMode: Boolean = false,
+    private val physicalMeasurementCoordinator: PhysicalMeasurementCoordinator? = null,
+    private val calibrationRepository: CalibrationRepository? = null,
 ) : ViewModel() {
 
     private val stateKeyPrefix = "set_exec_${executionEnvironment.name}_${sessionId}_${exerciseId}_${setIndex}"
@@ -140,14 +158,46 @@ class SetExecutionViewModel(
     @Volatile
     private var isDisposed = false
 
+    @Volatile
+    private var activeCoordinatorWindowId: String? = null
+
+    @Volatile
+    private var activeWindowContext: TrackingWindowContext? = null
+
+    @Volatile
+    private var finalizedWindowContext: TrackingWindowContext? = null
+
+    @Volatile
+    private var lastReadinessQueryKey: String? = null
+
+    private var startJob: kotlinx.coroutines.Job? = null
+    private var readinessJob: kotlinx.coroutines.Job? = null
+    private val consumerId = java.util.UUID.randomUUID().toString()
+    @Volatile
+    private var finalizingWindowId: String? = null
+    @Volatile
+    private var draftRevision: Long = 0L
+    private val startupRevision = AtomicLong(0L)
+    private val activeCoordinatorWindowIdFlow = MutableStateFlow<String?>(null)
+    private val isStartingPhysicalFlow = MutableStateFlow(false)
+    private val isFinalizingFlow = MutableStateFlow(false)
+    private val ledgerRevisionFlow = MutableStateFlow(0L)
+    private val trackingPausedReasonFlow = MutableStateFlow<String?>(null)
+    private val unresolvedFinalizationLossFlow = MutableStateFlow(false)
+    private val unresolvedLossReasonFlow = MutableStateFlow<String?>(null)
+    private val ledgerLock = Any()
+    private val physicalReadinessFlow = MutableStateFlow<PhysicalReadinessResult?>(null)
+
     init {
-        if (phaseFlow.value == SetExecutionPhase.InProgress &&
+        if ((phaseFlow.value == SetExecutionPhase.InProgress || phaseFlow.value == SetExecutionPhase.TrackingPaused) &&
             savedStateHandle.get<Long>(startElapsedKey) == null
         ) {
             savedStateHandle[startElapsedKey] = elapsedRealtimeMs()
         }
         observeState()
         observeDeviceEvents()
+        observePhysicalCoordinatorEvents()
+        observeCalibrationChanges()
     }
 
     private fun observeState() {
@@ -158,6 +208,7 @@ class SetExecutionViewModel(
                         AuthState.Initializing -> flowOf(SetExecutionUiState.Loading)
                         AuthState.Unauthenticated -> {
                             activeOwnerId = null
+                            cancelOwnedCoordinatorWindow()
                             flowOf(SetExecutionUiState.SignedOut)
                         }
                         is AuthState.Authenticated -> {
@@ -178,17 +229,52 @@ class SetExecutionViewModel(
                                 ControlSnapshot(phase, full, partial, load, fallback)
                             }
                             val statusCombine = combine(
-                                isReconnectingFlow,
-                                reconnectErrorFlow,
-                                errorMessageFlow,
-                                showEndEarlyFlow,
-                                isEndingEarlyFlow,
-                            ) { reconnecting, reconnectErr, errMsg, showEndEarly, endingEarly ->
-                                StatusSnapshot(reconnecting, reconnectErr, errMsg, showEndEarly, endingEarly)
+                                combine(
+                                    isReconnectingFlow,
+                                    reconnectErrorFlow,
+                                    errorMessageFlow,
+                                    showEndEarlyFlow,
+                                    isEndingEarlyFlow,
+                                ) { reconnecting, reconnectErr, errMsg, showEndEarly, endingEarly ->
+                                    StatusBase(reconnecting, reconnectErr, errMsg, showEndEarly, endingEarly)
+                                },
+                                isFinalizingFlow,
+                                trackingPausedReasonFlow,
+                                unresolvedFinalizationLossFlow,
+                                activeCoordinatorWindowIdFlow,
+                            ) { base, finalizing, pausedReason, unresolvedLoss, activeWindowId ->
+                                StatusSnapshot(
+                                    isReconnecting = base.isReconnecting,
+                                    reconnectError = base.reconnectError,
+                                    errorMessage = base.errorMessage,
+                                    showEndEarly = base.showEndEarly,
+                                    endingEarly = base.endingEarly,
+                                    isFinalizing = finalizing,
+                                    trackingPausedReason = pausedReason,
+                                    unresolvedFinalizationLoss = unresolvedLoss,
+                                    activeWindowId = activeWindowId,
+                                )
                             }
-                            val ledgerCombine = combine(ledgerFlow, statusCombine) { ledger, statuses ->
-                                ledger to statuses
+                            val ledgerCombine = combine(
+                                ledgerFlow,
+                                ledgerRevisionFlow,
+                                statusCombine,
+                                isStartingPhysicalFlow,
+                            ) { ledger, _, statuses, startingPhysical ->
+                                Triple(ledger, statuses, startingPhysical)
                             }
+
+                            val chartFlow = physicalMeasurementCoordinator?.liveChartState
+                                ?: flowOf(LiveMotionChartState())
+                            val diagKeyFlow = deviceRepository.diagnostics
+                                .map { d ->
+                                    "${d.calibrationPhase}|${d.streamState}|${d.latestDeviceStatus?.rawMode}|" +
+                                        "${d.latestDeviceStatus?.imuOk}|${d.latestDeviceStatus?.calMotionErr}|" +
+                                        "${d.latestDeviceStatus?.whoAmI}|${d.latestImuSample != null}|" +
+                                        "${d.latestImuSample?.streamEpoch}|${d.latestImuSample?.quality}|" +
+                                        "${d.latestImuSample?.connectionGeneration}"
+                                }
+                                .distinctUntilChanged()
 
                             combine(
                                 sessionFlow,
@@ -196,7 +282,23 @@ class SetExecutionViewModel(
                                 linkFlow,
                                 controlsCombine,
                                 ledgerCombine,
-                            ) { session, prefs, link, controls, (ledger, statuses) ->
+                                chartFlow,
+                                physicalReadinessFlow,
+                                diagKeyFlow,
+                            ) { args ->
+                                @Suppress("UNCHECKED_CAST")
+                                val session = args[0] as WorkoutSession?
+                                val prefs = args[1] as com.ayasheta.pulsesmartgym.core.model.profile.UserPreferences
+                                val link = args[2] as com.ayasheta.pulsesmartgym.core.model.device.DeviceLinkState
+                                val controls = args[3] as ControlSnapshot
+                                @Suppress("UNCHECKED_CAST")
+                                val ledgerTuple = args[4] as Triple<List<RepMeasurement>, StatusSnapshot, Boolean>
+                                val ledger = ledgerTuple.first
+                                val statuses = ledgerTuple.second
+                                val startingPhysical = ledgerTuple.third
+                                val liveChart = args[5] as LiveMotionChartState
+                                val physicalReadiness = args[6] as PhysicalReadinessResult?
+                                val diagKey = args[7] as String
                                 latestSession = session
 
                                 val completed = completionStateFlow.value
@@ -236,20 +338,46 @@ class SetExecutionViewModel(
                                     exerciseId = exercise.sourceExerciseId,
                                     trackingCategory = exercise.trackingCategorySnapshot,
                                 )
+                                val isGenuinePhysical = executionEnvironment == ExecutionEnvironmentKind.GENUINE &&
+                                    link.providerType == DeviceProviderType.REAL_BLE
+                                if (isGenuinePhysical && physicalMeasurementCoordinator != null) {
+                                    exercise.sourceExerciseId?.let { srcId ->
+                                        val qKey = "$ownerId|$srcId|${link.selectedDevice?.id}|${link.connectionGeneration}|${link.phase}|$diagKey"
+                                        if (lastReadinessQueryKey != qKey) {
+                                            lastReadinessQueryKey = qKey
+                                            refreshPhysicalReadiness(ownerId, srcId)
+                                        }
+                                    }
+                                } else {
+                                    lastReadinessQueryKey = null
+                                }
+
+                                val hasValidCalibration = if (isGenuinePhysical && physicalMeasurementCoordinator != null) {
+                                    physicalReadiness is PhysicalReadinessResult.Ready
+                                } else {
+                                    link.isCalibrated
+                                }
+
                                 val effectiveCaps = ExerciseTrackingCatalog.resolveEffectiveCapabilities(
-                                    deviceCapabilities = link.capabilities,
+                                    deviceCapabilities = resolveActiveDeviceCapabilities(
+                                        base = link.capabilities,
+                                        isGenuinePhysical = isGenuinePhysical,
+                                        hasPhysicalWindowOrReadiness = hasValidCalibration,
+                                    ),
                                     exerciseConfig = exerciseConfig,
                                     environment = executionEnvironment,
-                                    hasCalibration = link.isCalibrated,
+                                    hasCalibration = hasValidCalibration,
                                 )
                                 val isDeviceConnected = link.phase == DeviceConnectionState.CONNECTED
                                 val canStartDevice = !forceManualMode &&
-                                    (
-                                        executionEnvironment == ExecutionEnvironmentKind.DEMO ||
-                                            (link.providerType == DeviceProviderType.REAL_BLE && link.isCalibrated)
-                                        ) &&
                                     isDeviceConnected &&
-                                    effectiveCaps.automaticRepEvents
+                                    when {
+                                        executionEnvironment == ExecutionEnvironmentKind.DEMO ->
+                                            effectiveCaps.automaticRepEvents
+                                        isGenuinePhysical && physicalMeasurementCoordinator != null ->
+                                            physicalReadiness is PhysicalReadinessResult.Ready
+                                        else -> link.isCalibrated && effectiveCaps.automaticRepEvents
+                                    }
 
                                 if (controls.phase == SetExecutionPhase.Ready) {
                                     isDeviceAssistedFlow.value = canStartDevice
@@ -266,9 +394,30 @@ class SetExecutionViewModel(
                                     effectivePhase = SetExecutionPhase.ConnectionLost
                                     phaseFlow.value = SetExecutionPhase.ConnectionLost
                                     savedStateHandle[phaseKey] = SetExecutionPhase.ConnectionLost.name
+                                    cancelOwnedCoordinatorWindow()
+                                } else if (effectivePhase == SetExecutionPhase.InProgress &&
+                                    effectiveDeviceAssisted &&
+                                    isGenuinePhysical &&
+                                    physicalMeasurementCoordinator != null &&
+                                    activeCoordinatorWindowId == null &&
+                                    finalizingWindowId == null &&
+                                    !startingPhysical
+                                ) {
+                                    // Process restoration or interrupted tracking window: never show active
+                                    // genuine device-assisted UI without an active measurement window.
+                                    effectivePhase = SetExecutionPhase.TrackingPaused
+                                    phaseFlow.value = SetExecutionPhase.TrackingPaused
+                                    savedStateHandle[phaseKey] = SetExecutionPhase.TrackingPaused.name
+                                    if (trackingPausedReasonFlow.value == null) {
+                                        trackingPausedReasonFlow.value =
+                                            "Tracking window interrupted. Retry sensor tracking or continue manually."
+                                    }
                                 }
 
-                                if (effectivePhase == SetExecutionPhase.ConnectionLost && isDeviceConnected) {
+                                if (effectivePhase == SetExecutionPhase.ConnectionLost &&
+                                    isDeviceConnected &&
+                                    (!isGenuinePhysical || physicalMeasurementCoordinator == null || activeCoordinatorWindowId != null)
+                                ) {
                                     effectivePhase = SetExecutionPhase.InProgress
                                     phaseFlow.value = SetExecutionPhase.InProgress
                                     savedStateHandle[phaseKey] = SetExecutionPhase.InProgress.name
@@ -291,10 +440,22 @@ class SetExecutionViewModel(
                                     else -> "Manual"
                                 }
 
-                                val compatibilityNotice = if (!isDeviceConnected && executionEnvironment == ExecutionEnvironmentKind.DEMO) {
-                                    "Smart Gym device is not connected. Manual counter mode will be used."
+                                val needsCalExerciseId = if (isGenuinePhysical) {
+                                    (physicalReadiness as? PhysicalReadinessResult.CalibrationRequired)?.entry?.exerciseId
                                 } else {
                                     null
+                                }
+
+                                val compatibilityNotice = when {
+                                    !isDeviceConnected && executionEnvironment == ExecutionEnvironmentKind.DEMO ->
+                                        "Smart Gym device is not connected. Manual counter mode will be used."
+                                    isGenuinePhysical && physicalReadiness is PhysicalReadinessResult.CalibrationRequired ->
+                                        physicalReadiness.reason
+                                    isGenuinePhysical && physicalReadiness is PhysicalReadinessResult.UnsupportedExercise ->
+                                        physicalReadiness.reason
+                                    isGenuinePhysical && physicalReadiness is PhysicalReadinessResult.DeviceNotReady ->
+                                        physicalReadiness.reason
+                                    else -> null
                                 }
 
                                 SetExecutionUiState.Active(
@@ -335,6 +496,14 @@ class SetExecutionViewModel(
                                     showSimulateButtons = executionEnvironment == ExecutionEnvironmentKind.DEMO &&
                                         effectivePhase == SetExecutionPhase.InProgress &&
                                         effectiveDeviceAssisted,
+                                    needsCalibrationForExerciseId = needsCalExerciseId,
+                                    liveMotionChartState = liveChart.takeIf {
+                                        statuses.activeWindowId != null && it.windowId == statuses.activeWindowId
+                                    } ?: LiveMotionChartState(),
+                                    isStartingPhysical = startingPhysical,
+                                    isFinalizing = statuses.isFinalizing,
+                                    trackingPausedReason = statuses.trackingPausedReason,
+                                    unresolvedFinalizationLoss = statuses.unresolvedFinalizationLoss,
                                 )
                             }
                         }
@@ -346,68 +515,246 @@ class SetExecutionViewModel(
         }
     }
 
+    private fun refreshPhysicalReadiness(ownerId: String, sourceExerciseId: String) {
+        val coordinator = physicalMeasurementCoordinator ?: return
+        readinessJob?.cancel()
+        readinessJob = viewModelScope.launch {
+            physicalReadinessFlow.value = coordinator.resolveReadiness(ownerId, sourceExerciseId)
+        }
+    }
+
+    private fun observeCalibrationChanges() {
+        val calRepo = calibrationRepository ?: return
+        if (executionEnvironment != ExecutionEnvironmentKind.GENUINE) return
+        viewModelScope.launch {
+            combine(
+                authRepository.observeAuthState(),
+                deviceRepository.linkState,
+                authRepository.observeAuthState().flatMapLatest { auth ->
+                    val uid = (auth as? AuthState.Authenticated)?.user?.id
+                    if (uid.isNullOrBlank()) flowOf(null)
+                    else workoutSessionRepository.observeSession(uid, sessionId)
+                },
+            ) { auth, link, session ->
+                val uid = (auth as? AuthState.Authenticated)?.user?.id
+                val deviceId = link.selectedDevice?.id
+                val srcExId = session?.exercises?.firstOrNull { it.id == exerciseId }?.sourceExerciseId
+                Triple(uid, deviceId, srcExId)
+            }
+                .distinctUntilChanged()
+                .flatMapLatest { (uid, deviceId, srcExId) ->
+                    if (uid.isNullOrBlank() || deviceId.isNullOrBlank() || srcExId.isNullOrBlank()) {
+                        flowOf(null)
+                    } else {
+                        calRepo.observeCalibration(uid, deviceId, srcExId)
+                            .map { rec -> Triple(uid, srcExId, rec?.calibrationRevision ?: -1L) }
+                    }
+                }
+                .collect { tuple ->
+                    if (tuple != null) {
+                        refreshPhysicalReadiness(tuple.first, tuple.second)
+                    }
+                }
+        }
+    }
+
+    private fun observePhysicalCoordinatorEvents() {
+        val coordinator = physicalMeasurementCoordinator ?: return
+        viewModelScope.launch {
+            coordinator.windowHealthEvents.collect { event ->
+                when (event) {
+                    is WindowHealthEvent.Suspended -> handleWindowSuspended(event.windowId, event.reason)
+                }
+            }
+        }
+        viewModelScope.launch {
+            coordinator.windowLifecycleState.collect { lifecycle ->
+                val ownedWindow = activeCoordinatorWindowId ?: return@collect
+                if (finalizingWindowId != null || isFinalizingFlow.value) return@collect
+                if (lifecycle.windowId == ownedWindow &&
+                    (lifecycle.status == WindowLifecycleStatus.SUSPENDED || lifecycle.status == WindowLifecycleStatus.CANCELED)
+                ) {
+                    handleWindowSuspended(
+                        windowId = ownedWindow,
+                        reason = lifecycle.reason ?: "Sensor stream interrupted",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handleWindowSuspended(windowId: String, reason: String) {
+        val coordinator = physicalMeasurementCoordinator ?: return
+        if (activeCoordinatorWindowId == windowId && finalizingWindowId == null && !isFinalizingFlow.value) {
+            coordinator.unregisterWorkoutConsumer(consumerId, windowId)
+            activeCoordinatorWindowId = null
+            activeCoordinatorWindowIdFlow.value = null
+            activeWindowContext = null
+            if (phaseFlow.value == SetExecutionPhase.InProgress) {
+                phaseFlow.value = SetExecutionPhase.TrackingPaused
+                savedStateHandle[phaseKey] = SetExecutionPhase.TrackingPaused.name
+                trackingPausedReasonFlow.value = reason
+                errorMessageFlow.value = "Sensor tracking paused: $reason"
+                persistDraft()
+            }
+        }
+    }
+
+    private suspend fun deliverRepEvent(
+        rep: com.ayasheta.pulsesmartgym.core.model.device.DeviceRepEvent,
+    ): DeliveryTerminalOutcome {
+        if (executionEnvironment != ExecutionEnvironmentKind.GENUINE) {
+            return DeliveryTerminalOutcome.INTENTIONALLY_REJECTED
+        }
+        return withContext(Dispatchers.Main.immediate) {
+            if (isDisposed || isFallbackManualFlow.value || isEndingEarlyFlow.value) {
+                return@withContext DeliveryTerminalOutcome.INTENTIONALLY_REJECTED
+            }
+            val expectedWindow = finalizingWindowId ?: activeCoordinatorWindowId
+                ?: return@withContext DeliveryTerminalOutcome.REJECTED
+            applyIncomingRepEvent(rep, expectedWindow)
+        }
+    }
+
     private fun observeDeviceEvents() {
         viewModelScope.launch {
             deviceRepository.events.collect { event ->
                 if (event !is DeviceEvent.RepRecorded) return@collect
-                if (phaseFlow.value != SetExecutionPhase.InProgress) return@collect
-                if (!isDeviceAssistedFlow.value || isFallbackManualFlow.value) return@collect
-
-                val ownerId = activeOwnerId
-                val session = latestSession
-                val exercise = session?.exercises?.firstOrNull { it.id == exerciseId }
-                val hasPlannedSet = exercise?.plannedSets?.any { it.setIndex == setIndex } == true
-                val isAlreadyRecorded = exercise?.performedSets?.any { it.setIndex == setIndex } == true
-                val link = deviceRepository.linkState.value
-
-                if (ledgerFlow.value.size >= SetDraftSavedStateCodec.MAX_SAVED_LEDGER_RECORDS) {
-                    errorMessageFlow.value =
-                        "Maximum supported set size (${SetDraftSavedStateCodec.MAX_SAVED_LEDGER_RECORDS} reps) reached."
+                if (executionEnvironment == ExecutionEnvironmentKind.GENUINE &&
+                    physicalMeasurementCoordinator != null &&
+                    (activeCoordinatorWindowId != null || finalizingWindowId != null)
+                ) {
                     return@collect
                 }
+                applyIncomingRepEvent(event.rep, trackingWindowId)
+            }
+        }
+    }
 
-                val exerciseConfig = ExerciseTrackingCatalog.forExercise(
-                    exerciseId = exercise?.sourceExerciseId,
-                    trackingCategory = exercise?.trackingCategorySnapshot
-                        ?: com.ayasheta.pulsesmartgym.core.model.exercise.TrackingCategory.COMPOUND,
-                )
-                val effectiveCaps = ExerciseTrackingCatalog.resolveEffectiveCapabilities(
-                    deviceCapabilities = link.capabilities,
-                    exerciseConfig = exerciseConfig,
-                    environment = executionEnvironment,
-                    hasCalibration = link.isCalibrated,
-                )
+    private fun applyIncomingRepEvent(
+        rep: com.ayasheta.pulsesmartgym.core.model.device.DeviceRepEvent,
+        expectedWindowId: String,
+    ): DeliveryTerminalOutcome {
+        // F01: Reject once persistence (Saving) has started; allow already-completed reps during Finalizing cutoff
+        if (phaseFlow.value == SetExecutionPhase.Saving || completionStateFlow.value != null) {
+            return DeliveryTerminalOutcome.REJECTED
+        }
+        val finWin = finalizingWindowId
+        if (finWin != null && rep.trackingWindowId != finWin) {
+            return DeliveryTerminalOutcome.REJECTED
+        }
+        if (finWin == null && phaseFlow.value != SetExecutionPhase.InProgress) {
+            return DeliveryTerminalOutcome.REJECTED
+        }
+        if (!isDeviceAssistedFlow.value || isFallbackManualFlow.value) {
+            return DeliveryTerminalOutcome.REJECTED
+        }
 
-                val normalized = DeviceEventNormalizer.normalizeAndValidate(
-                    event = event.rep,
-                    expectedProviderType = link.providerType,
-                    expectedConnectionGeneration = link.connectionGeneration,
-                    expectedTrackingWindowId = trackingWindowId,
-                    isConnected = link.phase == DeviceConnectionState.CONNECTED,
-                    isSubmitting = phaseFlow.value == SetExecutionPhase.Saving || completionStateFlow.value != null,
-                    capabilities = effectiveCaps,
-                    seenEventIds = seenEventIds,
-                    nextRepIndex = ledgerFlow.value.size + 1,
-                    isOwnerAuthenticated = ownerId != null,
-                    isSessionActive = session?.status == SessionStatus.ACTIVE,
-                    isSetValidAndUnrecorded = hasPlannedSet && !isAlreadyRecorded,
-                    isAcceptingEvents = !isDisposed && !isEndingEarlyFlow.value && !isFallbackManualFlow.value,
-                    expectedEnvironment = executionEnvironment,
-                )
+        val ownerId = activeOwnerId
+        val session = latestSession
+        val exercise = session?.exercises?.firstOrNull { it.id == exerciseId }
+        val hasPlannedSet = exercise?.plannedSets?.any { it.setIndex == setIndex } == true
+        val isAlreadyRecorded = exercise?.performedSets?.any { it.setIndex == setIndex } == true
+        val link = deviceRepository.linkState.value
 
-                when (normalized) {
-                    is NormalizedRepResult.Accepted -> {
-                        seenEventIds.add(event.rep.eventId)
-                        val updatedLedger = ledgerFlow.value + normalized.measurement
-                        ledgerFlow.value = updatedLedger
-                        fullRepsFlow.value = updatedLedger.count { it.classification == RepClassification.FULL }
-                        partialRepsFlow.value = updatedLedger.count { it.classification == RepClassification.PARTIAL }
-                        persistDraft()
+        val exerciseConfig = ExerciseTrackingCatalog.forExercise(
+            exerciseId = exercise?.sourceExerciseId,
+            trackingCategory = exercise?.trackingCategorySnapshot
+                ?: com.ayasheta.pulsesmartgym.core.model.exercise.TrackingCategory.COMPOUND,
+        )
+        val isGenuinePhysical = executionEnvironment == ExecutionEnvironmentKind.GENUINE &&
+            link.providerType == DeviceProviderType.REAL_BLE
+        val hasCal = if (isGenuinePhysical && physicalMeasurementCoordinator != null) {
+            physicalReadinessFlow.value is PhysicalReadinessResult.Ready ||
+                activeCoordinatorWindowId != null ||
+                finalizingWindowId != null
+        } else {
+            link.isCalibrated
+        }
+        val effectiveCaps = ExerciseTrackingCatalog.resolveEffectiveCapabilities(
+            deviceCapabilities = resolveActiveDeviceCapabilities(
+                base = link.capabilities,
+                isGenuinePhysical = isGenuinePhysical,
+                hasPhysicalWindowOrReadiness = hasCal,
+            ),
+            exerciseConfig = exerciseConfig,
+            environment = executionEnvironment,
+            hasCalibration = hasCal,
+        )
+
+        synchronized(ledgerLock) {
+            if (ledgerFlow.value.size >= SetDraftSavedStateCodec.MAX_SAVED_LEDGER_RECORDS) {
+                errorMessageFlow.value =
+                    "Maximum supported set size (${SetDraftSavedStateCodec.MAX_SAVED_LEDGER_RECORDS} reps) reached."
+                return DeliveryTerminalOutcome.REJECTED
+            }
+
+            val normalized = DeviceEventNormalizer.normalizeAndValidate(
+                event = rep,
+                expectedProviderType = link.providerType,
+                expectedConnectionGeneration = link.connectionGeneration,
+                expectedTrackingWindowId = expectedWindowId,
+                isConnected = link.phase == DeviceConnectionState.CONNECTED,
+                isSubmitting = phaseFlow.value == SetExecutionPhase.Saving || completionStateFlow.value != null,
+                capabilities = effectiveCaps,
+                seenEventIds = seenEventIds,
+                nextRepIndex = ledgerFlow.value.size + 1,
+                isOwnerAuthenticated = ownerId != null,
+                isSessionActive = session?.status == SessionStatus.ACTIVE,
+                isSetValidAndUnrecorded = hasPlannedSet && !isAlreadyRecorded,
+                isAcceptingEvents = !isDisposed && !isEndingEarlyFlow.value && !isFallbackManualFlow.value,
+                expectedEnvironment = executionEnvironment,
+            )
+
+            return when (normalized) {
+                is NormalizedRepResult.Accepted -> {
+                    seenEventIds.add(rep.eventId)
+                    val updatedLedger = ledgerFlow.value + normalized.measurement
+                    ledgerFlow.value = updatedLedger
+                    fullRepsFlow.value = updatedLedger.count { it.classification == RepClassification.FULL }
+                    partialRepsFlow.value = updatedLedger.count { it.classification == RepClassification.PARTIAL }
+                    ledgerRevisionFlow.value += 1L
+                    persistDraft()
+                    DeliveryTerminalOutcome.ACCEPTED
+                }
+                is NormalizedRepResult.Rejected -> {
+                    if (isDisposed ||
+                        isEndingEarlyFlow.value ||
+                        isFallbackManualFlow.value ||
+                        seenEventIds.contains(rep.eventId) ||
+                        phaseFlow.value == SetExecutionPhase.Saving ||
+                        completionStateFlow.value != null
+                    ) {
+                        DeliveryTerminalOutcome.INTENTIONALLY_REJECTED
+                    } else {
+                        DeliveryTerminalOutcome.REJECTED
                     }
-                    is NormalizedRepResult.Rejected -> Unit
                 }
             }
         }
+    }
+
+    private fun resolveActiveDeviceCapabilities(
+        base: com.ayasheta.pulsesmartgym.core.model.device.DeviceCapabilities,
+        isGenuinePhysical: Boolean,
+        hasPhysicalWindowOrReadiness: Boolean,
+    ): com.ayasheta.pulsesmartgym.core.model.device.DeviceCapabilities {
+        if (!isGenuinePhysical || physicalMeasurementCoordinator == null || !hasPhysicalWindowOrReadiness) {
+            return base
+        }
+        return base.copy(
+            automaticRepEvents = true,
+            fullPartialClassification = true,
+            angularRom = true,
+            repDuration = true,
+            concentricDuration = true,
+            eccentricDuration = true,
+            peakAcceleration = true,
+            supportedTrackingCategories = setOf(
+                com.ayasheta.pulsesmartgym.core.model.exercise.TrackingCategory.ANGULAR,
+                com.ayasheta.pulsesmartgym.core.model.exercise.TrackingCategory.COMPOUND,
+            ),
+        )
     }
 
     private fun restoreDraftIfNeeded(ownerId: String) {
@@ -426,12 +773,13 @@ class SetExecutionViewModel(
         val fromStore = setDraftStore?.peek(ownerId, executionEnvironment, sessionId, exerciseId, setIndex)
         val restored = when {
             fromSaved != null && fromStore != null ->
-                if (fromStore.repRecords.size >= fromSaved.repRecords.size) fromStore else fromSaved
+                if (fromStore.revision >= fromSaved.revision) fromStore else fromSaved
             fromSaved != null -> fromSaved
             else -> fromStore
         }
 
         if (restored != null) {
+            draftRevision = maxOf(draftRevision, restored.revision)
             ledgerFlow.value = restored.repRecords
             if (restored.repRecords.isNotEmpty()) {
                 fullRepsFlow.value = restored.repRecords.count { it.classification == RepClassification.FULL }
@@ -467,13 +815,14 @@ class SetExecutionViewModel(
     private fun persistDraft() {
         val ownerId = activeOwnerId ?: return
         val ledger = ledgerFlow.value
+        val nextRev = ++draftRevision
         val draft = SetExecutionDraft(
             ownerId = ownerId,
             environment = executionEnvironment,
             sessionId = sessionId,
             exerciseId = exerciseId,
             setIndex = setIndex,
-            trackingWindowId = trackingWindowId,
+            trackingWindowId = activeCoordinatorWindowId ?: trackingWindowId,
             fullReps = fullRepsFlow.value,
             partialReps = partialRepsFlow.value,
             repRecords = ledger,
@@ -495,9 +844,42 @@ class SetExecutionViewModel(
             },
             hadDeviceTracking = isDeviceAssistedFlow.value,
             isManualFallback = isFallbackManualFlow.value,
+            revision = nextRev,
         )
         savedStateHandle[draftJsonKey] = SetDraftSavedStateCodec.encode(draft)
         setDraftStore?.put(draft)
+    }
+
+    private fun tryClaimAllocatedWindow(
+        ctx: TrackingWindowContext,
+        opRevision: Long,
+        expectedOwnerId: String,
+    ): Boolean {
+        if (opRevision != startupRevision.get() ||
+            isDisposed ||
+            activeOwnerId != expectedOwnerId ||
+            isFallbackManualFlow.value ||
+            isFinalizingFlow.value ||
+            isEndingEarlyFlow.value ||
+            phaseFlow.value == SetExecutionPhase.Saving ||
+            deviceRepository.linkState.value.providerType != DeviceProviderType.REAL_BLE
+        ) {
+            return false
+        }
+        activeWindowContext = ctx
+        activeCoordinatorWindowId = ctx.windowId
+        activeCoordinatorWindowIdFlow.value = ctx.windowId
+        finalizedWindowContext = null
+        trackingPausedReasonFlow.value = null
+        unresolvedFinalizationLossFlow.value = false
+        unresolvedLossReasonFlow.value = null
+        isDeviceAssistedFlow.value = true
+        savedStateHandle[deviceAssistedKey] = true
+        val startTime = savedStateHandle.get<Long>(startElapsedKey) ?: elapsedRealtimeMs()
+        savedStateHandle[startElapsedKey] = startTime
+        phaseFlow.value = SetExecutionPhase.InProgress
+        savedStateHandle[phaseKey] = SetExecutionPhase.InProgress.name
+        return true
     }
 
     /**
@@ -506,15 +888,67 @@ class SetExecutionViewModel(
      */
     fun startSet() {
         val current = _uiState.value as? SetExecutionUiState.Active ?: return
-        if (current.phase != SetExecutionPhase.Ready) return
+        if (current.phase != SetExecutionPhase.Ready ||
+            isStartingPhysicalFlow.value ||
+            isFinalizingFlow.value
+        ) return
+
+        val deviceAssisted = current.canStartDeviceAssisted && !forceManualMode
+        val coordinator = physicalMeasurementCoordinator
+        if (deviceAssisted &&
+            executionEnvironment == ExecutionEnvironmentKind.GENUINE &&
+            coordinator != null
+        ) {
+            val ownerId = activeOwnerId ?: return
+            val sourceExId = latestSession?.exercises?.firstOrNull { it.id == exerciseId }?.sourceExerciseId ?: return
+            startJob?.cancel()
+            val opRevision = startupRevision.incrementAndGet()
+            isStartingPhysicalFlow.value = true
+            errorMessageFlow.value = null
+            startJob = viewModelScope.launch {
+                val result = coordinator.startSetWindow(
+                    ownerId = ownerId,
+                    sessionId = sessionId,
+                    exerciseId = exerciseId,
+                    sourceExerciseId = sourceExId,
+                    setIndex = setIndex,
+                    consumerId = consumerId,
+                    onDelivery = ::deliverRepEvent,
+                    onWindowAllocated = { ctx -> tryClaimAllocatedWindow(ctx, opRevision, ownerId) },
+                )
+                isStartingPhysicalFlow.value = false
+                if (opRevision != startupRevision.get() || isDisposed || activeOwnerId != ownerId) {
+                    if (result is StartWindowResult.Started) {
+                        coordinator.unregisterWorkoutConsumer(consumerId, result.context.windowId)
+                        coordinator.cancelSetWindow(result.context.windowId)
+                    }
+                    return@launch
+                }
+                when (result) {
+                    is StartWindowResult.Started -> {
+                        if (activeCoordinatorWindowId != result.context.windowId) {
+                            tryClaimAllocatedWindow(result.context, opRevision, ownerId)
+                        }
+                        persistDraft()
+                    }
+                    is StartWindowResult.Failed -> {
+                        activeWindowContext = null
+                        activeCoordinatorWindowId = null
+                        activeCoordinatorWindowIdFlow.value = null
+                        errorMessageFlow.value = result.reason
+                    }
+                }
+            }
+            return
+        }
 
         val startTime = savedStateHandle.get<Long>(startElapsedKey) ?: elapsedRealtimeMs()
         savedStateHandle[startElapsedKey] = startTime
-
-        val deviceAssisted = current.canStartDeviceAssisted && !forceManualMode
         isDeviceAssistedFlow.value = deviceAssisted
         savedStateHandle[deviceAssistedKey] = deviceAssisted
-        deviceRepository.setActiveTrackingWindow(trackingWindowId)
+        if (deviceAssisted) {
+            deviceRepository.setActiveTrackingWindow(trackingWindowId)
+        }
 
         phaseFlow.value = SetExecutionPhase.InProgress
         savedStateHandle[phaseKey] = SetExecutionPhase.InProgress.name
@@ -536,22 +970,27 @@ class SetExecutionViewModel(
             persistDraft()
             return
         }
-        if (ledgerFlow.value.size >= SetDraftSavedStateCodec.MAX_SAVED_LEDGER_RECORDS) {
-            errorMessageFlow.value =
-                "Maximum supported set size (${SetDraftSavedStateCodec.MAX_SAVED_LEDGER_RECORDS} reps) reached."
-            return
+        synchronized(ledgerLock) {
+            if (ledgerFlow.value.size >= SetDraftSavedStateCodec.MAX_SAVED_LEDGER_RECORDS) {
+                errorMessageFlow.value =
+                    "Maximum supported set size (${SetDraftSavedStateCodec.MAX_SAVED_LEDGER_RECORDS} reps) reached."
+                return
+            }
+            val nextIndex = ledgerFlow.value.size + 1
+            seenEventIds.add("manual_${trackingWindowId}_$nextIndex")
+            val rep = RepMeasurement(
+                repIndex = nextIndex,
+                classification = RepClassification.FULL,
+                origin = MeasurementOrigin.MANUAL_CORRECTION,
+            )
+            val updated = ledgerFlow.value + rep
+            ledgerFlow.value = updated
+            fullRepsFlow.value = updated.count { it.classification == RepClassification.FULL }
+            partialRepsFlow.value = updated.count { it.classification == RepClassification.PARTIAL }
+            ledgerRevisionFlow.value += 1L
+            errorMessageFlow.value = null
+            persistDraft()
         }
-        val nextIndex = ledgerFlow.value.size + 1
-        seenEventIds.add("manual_${trackingWindowId}_$nextIndex")
-        val rep = RepMeasurement(
-            repIndex = nextIndex,
-            classification = RepClassification.FULL,
-            origin = MeasurementOrigin.MANUAL_CORRECTION,
-        )
-        ledgerFlow.value = ledgerFlow.value + rep
-        fullRepsFlow.value = ledgerFlow.value.count { it.classification == RepClassification.FULL }
-        errorMessageFlow.value = null
-        persistDraft()
     }
 
     fun decrementRep() {
@@ -561,18 +1000,22 @@ class SetExecutionViewModel(
         if (!isFallbackWithLedger) {
             if (fullRepsFlow.value > 0) {
                 fullRepsFlow.value -= 1
+                ledgerRevisionFlow.value += 1L
                 errorMessageFlow.value = null
                 persistDraft()
             }
             return
         }
-        if (ledgerFlow.value.isNotEmpty()) {
-            val updated = ledgerFlow.value.dropLast(1)
-            ledgerFlow.value = updated
-            fullRepsFlow.value = updated.count { it.classification == RepClassification.FULL }
-            partialRepsFlow.value = updated.count { it.classification == RepClassification.PARTIAL }
-            errorMessageFlow.value = null
-            persistDraft()
+        synchronized(ledgerLock) {
+            if (ledgerFlow.value.isNotEmpty()) {
+                val updated = ledgerFlow.value.dropLast(1)
+                ledgerFlow.value = updated
+                fullRepsFlow.value = updated.count { it.classification == RepClassification.FULL }
+                partialRepsFlow.value = updated.count { it.classification == RepClassification.PARTIAL }
+                ledgerRevisionFlow.value += 1L
+                errorMessageFlow.value = null
+                persistDraft()
+            }
         }
     }
 
@@ -672,19 +1115,135 @@ class SetExecutionViewModel(
 
     fun reconnectDevice() {
         val current = _uiState.value as? SetExecutionUiState.Active ?: return
-        if (current.phase != SetExecutionPhase.ConnectionLost || isReconnectingFlow.value) return
+        if (current.phase != SetExecutionPhase.ConnectionLost ||
+            isReconnectingFlow.value ||
+            isFinalizingFlow.value
+        ) return
+        startJob?.cancel()
+        val opRevision = startupRevision.incrementAndGet()
         viewModelScope.launch {
             isReconnectingFlow.value = true
             reconnectErrorFlow.value = null
             when (val res = deviceRepository.reconnect()) {
                 is DeviceOperationResult.Success -> {
-                    isReconnectingFlow.value = false
-                    phaseFlow.value = SetExecutionPhase.InProgress
-                    savedStateHandle[phaseKey] = SetExecutionPhase.InProgress.name
+                    if (opRevision != startupRevision.get() || isDisposed || isFallbackManualFlow.value) {
+                        isReconnectingFlow.value = false
+                        return@launch
+                    }
+                    val coordinator = physicalMeasurementCoordinator
+                    if (executionEnvironment == ExecutionEnvironmentKind.GENUINE && coordinator != null) {
+                        val ownerId = activeOwnerId
+                        val sourceExId = latestSession?.exercises?.firstOrNull { it.id == exerciseId }?.sourceExerciseId
+                        if (ownerId == null || sourceExId == null) {
+                            isReconnectingFlow.value = false
+                            reconnectErrorFlow.value = "Workout session unavailable after reconnect. Continue manually."
+                            return@launch
+                        }
+                        when (
+                            val reconRes = coordinator.awaitReconnectAndStartWindow(
+                                ownerId = ownerId,
+                                sessionId = sessionId,
+                                exerciseId = exerciseId,
+                                sourceExerciseId = sourceExId,
+                                setIndex = setIndex,
+                                consumerId = consumerId,
+                                onDelivery = ::deliverRepEvent,
+                                onWindowAllocated = { ctx -> tryClaimAllocatedWindow(ctx, opRevision, ownerId) },
+                            )
+                        ) {
+                            is ReconnectWindowResult.Started -> {
+                                if (opRevision != startupRevision.get() || isDisposed || isFallbackManualFlow.value) {
+                                    coordinator.unregisterWorkoutConsumer(consumerId, reconRes.context.windowId)
+                                    coordinator.cancelSetWindow(reconRes.context.windowId)
+                                    isReconnectingFlow.value = false
+                                    return@launch
+                                }
+                                if (activeCoordinatorWindowId != reconRes.context.windowId) {
+                                    tryClaimAllocatedWindow(reconRes.context, opRevision, ownerId)
+                                }
+                                isReconnectingFlow.value = false
+                                persistDraft()
+                            }
+                            is ReconnectWindowResult.CalibrationRequired -> {
+                                activeWindowContext = null
+                                activeCoordinatorWindowId = null
+                                activeCoordinatorWindowIdFlow.value = null
+                                isReconnectingFlow.value = false
+                                reconnectErrorFlow.value = reconRes.reason
+                                refreshPhysicalReadiness(ownerId, sourceExId)
+                            }
+                            is ReconnectWindowResult.Failed -> {
+                                activeWindowContext = null
+                                activeCoordinatorWindowId = null
+                                activeCoordinatorWindowIdFlow.value = null
+                                isReconnectingFlow.value = false
+                                reconnectErrorFlow.value = reconRes.reason
+                            }
+                        }
+                    } else {
+                        isReconnectingFlow.value = false
+                        phaseFlow.value = SetExecutionPhase.InProgress
+                        savedStateHandle[phaseKey] = SetExecutionPhase.InProgress.name
+                    }
                 }
                 is DeviceOperationResult.Failure -> {
                     isReconnectingFlow.value = false
                     reconnectErrorFlow.value = res.message
+                }
+            }
+        }
+    }
+
+    fun retryTrackingAfterPause() {
+        val current = _uiState.value as? SetExecutionUiState.Active ?: return
+        if (current.phase != SetExecutionPhase.TrackingPaused ||
+            isStartingPhysicalFlow.value ||
+            isFinalizingFlow.value
+        ) return
+        val coordinator = physicalMeasurementCoordinator ?: return
+        val ownerId = activeOwnerId ?: return
+        val sourceExId = latestSession?.exercises?.firstOrNull { it.id == exerciseId }?.sourceExerciseId ?: return
+        startJob?.cancel()
+        val opRevision = startupRevision.incrementAndGet()
+        isStartingPhysicalFlow.value = true
+        errorMessageFlow.value = null
+        startJob = viewModelScope.launch {
+            val result = coordinator.startSetWindow(
+                ownerId = ownerId,
+                sessionId = sessionId,
+                exerciseId = exerciseId,
+                sourceExerciseId = sourceExId,
+                setIndex = setIndex,
+                consumerId = consumerId,
+                onDelivery = ::deliverRepEvent,
+                onWindowAllocated = { ctx -> tryClaimAllocatedWindow(ctx, opRevision, ownerId) },
+            )
+            isStartingPhysicalFlow.value = false
+            if (opRevision != startupRevision.get() ||
+                isDisposed ||
+                activeOwnerId != ownerId ||
+                isFallbackManualFlow.value
+            ) {
+                if (result is StartWindowResult.Started) {
+                    coordinator.unregisterWorkoutConsumer(consumerId, result.context.windowId)
+                    coordinator.cancelSetWindow(result.context.windowId)
+                }
+                return@launch
+            }
+            when (result) {
+                is StartWindowResult.Started -> {
+                    if (activeCoordinatorWindowId != result.context.windowId) {
+                        tryClaimAllocatedWindow(result.context, opRevision, ownerId)
+                    }
+                    errorMessageFlow.value = null
+                    persistDraft()
+                }
+                is StartWindowResult.Failed -> {
+                    activeWindowContext = null
+                    activeCoordinatorWindowId = null
+                    activeCoordinatorWindowIdFlow.value = null
+                    errorMessageFlow.value = result.reason
+                    refreshPhysicalReadiness(ownerId, sourceExId)
                 }
             }
         }
@@ -695,11 +1254,20 @@ class SetExecutionViewModel(
      */
     fun continueManually() {
         val current = _uiState.value as? SetExecutionUiState.Active ?: return
-        if (current.phase != SetExecutionPhase.ConnectionLost) return
+        if (isFinalizingFlow.value || phaseFlow.value == SetExecutionPhase.Saving) return
+        if (current.phase != SetExecutionPhase.ConnectionLost &&
+            current.phase != SetExecutionPhase.TrackingPaused
+        ) return
+        startupRevision.incrementAndGet()
+        startJob?.cancel()
+        isStartingPhysicalFlow.value = false
+        cancelOwnedCoordinatorWindow()
         isFallbackManualFlow.value = true
         savedStateHandle[fallbackKey] = true
         isReconnectingFlow.value = false
         reconnectErrorFlow.value = null
+        trackingPausedReasonFlow.value = null
+        errorMessageFlow.value = null
         phaseFlow.value = SetExecutionPhase.InProgress
         savedStateHandle[phaseKey] = SetExecutionPhase.InProgress.name
         persistDraft()
@@ -708,15 +1276,112 @@ class SetExecutionViewModel(
     fun finishSet() {
         val current = _uiState.value as? SetExecutionUiState.Active ?: return
         if (current.phase != SetExecutionPhase.InProgress &&
+            current.phase != SetExecutionPhase.TrackingPaused &&
             current.phase != SetExecutionPhase.RecoverableError
         ) return
+        if (finalizingWindowId != null || isFinalizingFlow.value || phaseFlow.value == SetExecutionPhase.Saving) return
 
         val ownerId = activeOwnerId ?: return
-        phaseFlow.value = SetExecutionPhase.Saving
-        savedStateHandle[phaseKey] = SetExecutionPhase.Saving.name
+        startupRevision.incrementAndGet()
+        startJob?.cancel()
+        isStartingPhysicalFlow.value = false
+
+        // R01: If the measurement window already closed with unresolved delivery loss,
+        // Retry Finish Set must NEVER silently drop the loss or bypass explicit confirmation.
+        if (unresolvedFinalizationLossFlow.value && activeCoordinatorWindowId == null) {
+            phaseFlow.value = SetExecutionPhase.RecoverableError
+            savedStateHandle[phaseKey] = SetExecutionPhase.RecoverableError.name
+            errorMessageFlow.value =
+                "Measurement recovery is impossible for the closed window (${unresolvedLossReasonFlow.value ?: "delivery loss"}). " +
+                    "Some measurements may be missing. Tap 'Save Retained Reps' to confirm saving retained repetitions."
+            return
+        }
+
         errorMessageFlow.value = null
+        isFinalizingFlow.value = true
 
         viewModelScope.launch {
+            val ownedWindowId = activeCoordinatorWindowId
+            val ownedCtx = activeWindowContext ?: finalizedWindowContext
+            if (ownedWindowId != null) {
+                // F01/R03: Freeze measurement cutoff immediately while keeping isFinalizingFlow = true
+                // so controls are disabled and only eligible pending deliveries can reconcile.
+                finalizingWindowId = ownedWindowId
+                finalizedWindowContext = ownedCtx
+                val finishRes = physicalMeasurementCoordinator?.finishSetWindow(expectedWindowId = ownedWindowId)
+                physicalMeasurementCoordinator?.unregisterWorkoutConsumer(consumerId, ownedWindowId)
+                finalizingWindowId = null
+                activeCoordinatorWindowId = null
+                activeCoordinatorWindowIdFlow.value = null
+                activeWindowContext = null
+
+                if (finishRes != null && !finishRes.allAcknowledged) {
+                    isFinalizingFlow.value = false
+                    unresolvedFinalizationLossFlow.value = true
+                    unresolvedLossReasonFlow.value = finishRes.failureReason
+                    phaseFlow.value = SetExecutionPhase.RecoverableError
+                    savedStateHandle[phaseKey] = SetExecutionPhase.RecoverableError.name
+                    errorMessageFlow.value = (finishRes.failureReason
+                        ?: "A completed repetition did not finish acknowledging.") +
+                        " Some measurements may be missing. Tap 'Save Retained Reps' to save retained repetitions."
+                    persistDraft()
+                    return@launch
+                }
+            }
+
+            saveCompletedSet(
+                current = current,
+                ownerId = ownerId,
+                ownedCtx = ownedCtx,
+                incompleteMeasurements = false,
+            )
+        }
+    }
+
+    fun confirmSaveRetainedReps() {
+        val current = _uiState.value as? SetExecutionUiState.Active ?: return
+        if (!current.unresolvedFinalizationLoss || isFinalizingFlow.value || phaseFlow.value == SetExecutionPhase.Saving) return
+        val ownerId = activeOwnerId ?: return
+        unresolvedFinalizationLossFlow.value = false
+        unresolvedLossReasonFlow.value = null
+        errorMessageFlow.value = null
+        isFinalizingFlow.value = true
+        viewModelScope.launch {
+            saveCompletedSet(
+                current = current,
+                ownerId = ownerId,
+                ownedCtx = finalizedWindowContext ?: activeWindowContext,
+                incompleteMeasurements = true,
+            )
+        }
+    }
+
+    private suspend fun saveCompletedSet(
+        current: SetExecutionUiState.Active,
+        ownerId: String,
+        ownedCtx: TrackingWindowContext?,
+        incompleteMeasurements: Boolean = false,
+    ) {
+
+            phaseFlow.value = SetExecutionPhase.Saving
+            savedStateHandle[phaseKey] = SetExecutionPhase.Saving.name
+
+            val authoritativeLedger: List<RepMeasurement>
+            val authoritativeFull: Int
+            val authoritativePartial: Int
+            synchronized(ledgerLock) {
+                authoritativeLedger = ledgerFlow.value
+                if (authoritativeLedger.isNotEmpty()) {
+                    authoritativeFull = authoritativeLedger.count { it.classification == RepClassification.FULL }
+                    authoritativePartial = authoritativeLedger.count { it.classification == RepClassification.PARTIAL }
+                    fullRepsFlow.value = authoritativeFull
+                    partialRepsFlow.value = authoritativePartial
+                } else {
+                    authoritativeFull = fullRepsFlow.value
+                    authoritativePartial = partialRepsFlow.value
+                }
+            }
+
             val startedMs = savedStateHandle.get<Long>(startElapsedKey)
             val frozenMs = frozenDurationMsFlow.value
                 ?: startedMs?.let { (elapsedRealtimeMs() - it).coerceAtLeast(0L) }
@@ -731,6 +1396,7 @@ class SetExecutionViewModel(
                 TrackingMode.MANUAL
             }
             val origin = when {
+                incompleteMeasurements -> MeasurementOrigin.INCOMPLETE_SENSOR_TELEMETRY
                 current.isFallbackManual -> MeasurementOrigin.MANUAL_CORRECTION
                 current.isDeviceAssisted && executionEnvironment == ExecutionEnvironmentKind.DEMO ->
                     MeasurementOrigin.SIMULATED_TELEMETRY
@@ -742,13 +1408,17 @@ class SetExecutionViewModel(
                 sessionId = sessionId,
                 sessionExerciseId = exerciseId,
                 setIndex = setIndex,
-                fullReps = current.fullReps,
-                partialReps = current.partialReps,
+                fullReps = authoritativeFull,
+                partialReps = authoritativePartial,
                 actualLoad = current.actualLoad,
                 trackingMode = trackingMode,
                 origin = origin,
                 durationMs = durationMs,
-                repRecords = ledgerFlow.value,
+                repRecords = authoritativeLedger,
+                trackingWindowId = ownedCtx?.windowId ?: authoritativeLedger.firstOrNull()?.trackingWindowId,
+                profileId = ownedCtx?.profileId ?: authoritativeLedger.firstOrNull()?.profileId,
+                profileVersion = ownedCtx?.profileVersion ?: authoritativeLedger.firstOrNull()?.profileVersion,
+                calibrationRevision = ownedCtx?.calibrationRevision ?: authoritativeLedger.firstOrNull()?.calibrationRevision,
             )
 
             val outcome = SetFinishHelper.submitSetAndStartRest(
@@ -761,6 +1431,7 @@ class SetExecutionViewModel(
                 currentOwnerProvider = { activeOwnerId },
             )
 
+            isFinalizingFlow.value = false
             when (outcome) {
                 is SetSubmissionOutcome.Success -> {
                     setDraftStore?.consume(ownerId, executionEnvironment, sessionId, exerciseId, setIndex)
@@ -797,10 +1468,10 @@ class SetExecutionViewModel(
                 }
                 SetSubmissionOutcome.OwnerChanged -> Unit
             }
-        }
     }
 
     fun requestEndEarly() {
+        if (isFinalizingFlow.value || phaseFlow.value == SetExecutionPhase.Saving) return
         showEndEarlyFlow.value = true
     }
 
@@ -810,9 +1481,13 @@ class SetExecutionViewModel(
 
     fun confirmEndEarly() {
         val ownerId = activeOwnerId ?: return
-        if (isEndingEarlyFlow.value) return
+        if (isEndingEarlyFlow.value || isFinalizingFlow.value || phaseFlow.value == SetExecutionPhase.Saving) return
+        startupRevision.incrementAndGet()
+        startJob?.cancel()
+        isStartingPhysicalFlow.value = false
         viewModelScope.launch {
             isEndingEarlyFlow.value = true
+            cancelOwnedCoordinatorWindow()
             when (val res = workoutSessionRepository.endSessionEarly(ownerId, sessionId)) {
                 is DomainResult.Success -> {
                     setDraftStore?.consume(ownerId, executionEnvironment, sessionId, exerciseId, setIndex)
@@ -830,8 +1505,39 @@ class SetExecutionViewModel(
 
     override fun onCleared() {
         isDisposed = true
-        deviceRepository.setActiveTrackingWindow("")
+        startupRevision.incrementAndGet()
+        startJob?.cancel()
+        readinessJob?.cancel()
+        val ownedWindow = activeCoordinatorWindowId ?: finalizingWindowId
+        activeCoordinatorWindowId = null
+        activeCoordinatorWindowIdFlow.value = null
+        activeWindowContext = null
+        finalizingWindowId = null
+        if (ownedWindow != null) {
+            physicalMeasurementCoordinator?.let { coord ->
+                coord.unregisterWorkoutConsumer(consumerId, ownedWindow)
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.Default).launch {
+                    coord.cancelSetWindow(expectedWindowId = ownedWindow)
+                }
+            }
+        } else if (executionEnvironment == ExecutionEnvironmentKind.DEMO) {
+            deviceRepository.setActiveTrackingWindow("")
+        }
         super.onCleared()
+    }
+
+    private fun cancelOwnedCoordinatorWindow() {
+        val ownedWindow = activeCoordinatorWindowId ?: finalizingWindowId ?: return
+        activeCoordinatorWindowId = null
+        activeCoordinatorWindowIdFlow.value = null
+        activeWindowContext = null
+        finalizingWindowId = null
+        physicalMeasurementCoordinator?.let { coord ->
+            coord.unregisterWorkoutConsumer(consumerId, ownedWindow)
+            viewModelScope.launch {
+                coord.cancelSetWindow(expectedWindowId = ownedWindow)
+            }
+        }
     }
 
     private data class ControlSnapshot(
@@ -842,11 +1548,23 @@ class SetExecutionViewModel(
         val isFallbackManual: Boolean,
     )
 
+    private data class StatusBase(
+        val isReconnecting: Boolean,
+        val reconnectError: String?,
+        val errorMessage: String?,
+        val showEndEarly: Boolean,
+        val endingEarly: Boolean,
+    )
+
     private data class StatusSnapshot(
         val isReconnecting: Boolean,
         val reconnectError: String?,
         val errorMessage: String?,
         val showEndEarly: Boolean,
         val endingEarly: Boolean,
+        val isFinalizing: Boolean,
+        val trackingPausedReason: String?,
+        val unresolvedFinalizationLoss: Boolean,
+        val activeWindowId: String?,
     )
 }

@@ -42,6 +42,16 @@ import org.junit.Test
 class PreP11SplashAndOnboardingTest {
 
     private val testDispatcher = StandardTestDispatcher()
+    private val viewModelStore = androidx.lifecycle.ViewModelStore()
+
+    private fun <T : androidx.lifecycle.ViewModel> track(vm: T): T =
+        androidx.lifecycle.ViewModelProvider(
+            viewModelStore,
+            object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <M : androidx.lifecycle.ViewModel> create(modelClass: Class<M>): M = vm as M
+            },
+        )["vm_${System.nanoTime()}", vm::class.java]
 
     @Before
     fun setUp() {
@@ -50,16 +60,19 @@ class PreP11SplashAndOnboardingTest {
 
     @After
     fun tearDown() {
+        viewModelStore.clear()
         Dispatchers.resetMain()
     }
 
     @Test
     fun splashViewModel_holdsSplashForMinimum2200ms_andDoesNotRestartOnRepeatedCalls() = runTest(testDispatcher) {
         assertEquals(2_200L, SplashViewModel.DEFAULT_MIN_DISPLAY_DURATION_MS)
-        val vm = SplashViewModel(
-            preferencesRepository = fakePrefs(onboardingCompleted = true),
-            authRepository = fakeAuth(),
-            userProfileRepository = fakeProfiles(),
+        val vm = track(
+            SplashViewModel(
+                preferencesRepository = fakePrefs(onboardingCompleted = true),
+                authRepository = fakeAuth(),
+                userProfileRepository = fakeProfiles(),
+            ),
         )
 
         vm.resolveStartupDestination()
@@ -97,7 +110,7 @@ class PreP11SplashAndOnboardingTest {
             override suspend fun updateDefaultRestSeconds(seconds: Int) {}
         }
 
-        val vm = OnboardingViewModel(SavedStateHandle(), prefs)
+        val vm = track(OnboardingViewModel(SavedStateHandle(), prefs))
         vm.selectPage(2)
         assertEquals(2, vm.uiState.value.currentPage)
         assertTrue(vm.previousPage())

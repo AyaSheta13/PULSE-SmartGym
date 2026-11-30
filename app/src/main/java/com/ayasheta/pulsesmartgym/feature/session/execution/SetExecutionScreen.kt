@@ -63,6 +63,7 @@ fun SetExecutionScreen(
     onSetFinished: (sessionId: String, hasRestStarted: Boolean, nextTarget: SessionSetTarget?, restErrorMessage: String?) -> Unit,
     onSessionCompleted: (String) -> Unit,
     onSessionEndedEarly: (String) -> Unit,
+    onOpenCalibrationClick: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -137,7 +138,10 @@ fun SetExecutionScreen(
         onSimulatePartialRep = viewModel::simulatePartialRep,
         onSimulateDrop = viewModel::simulateConnectionDrop,
         onReconnectDevice = viewModel::reconnectDevice,
+        onRetryTrackingAfterPause = viewModel::retryTrackingAfterPause,
         onContinueManually = viewModel::continueManually,
+        onConfirmSaveRetainedReps = viewModel::confirmSaveRetainedReps,
+        onOpenCalibrationClick = onOpenCalibrationClick,
         onRequestEndEarly = viewModel::requestEndEarly,
         onDismissEndEarly = viewModel::dismissEndEarly,
         onConfirmEndEarly = viewModel::confirmEndEarly,
@@ -160,7 +164,10 @@ fun SetExecutionScreenContent(
     onSimulatePartialRep: () -> Unit = {},
     onSimulateDrop: () -> Unit = {},
     onReconnectDevice: () -> Unit = {},
+    onRetryTrackingAfterPause: () -> Unit = {},
     onContinueManually: () -> Unit = {},
+    onConfirmSaveRetainedReps: () -> Unit = {},
+    onOpenCalibrationClick: (String) -> Unit = {},
     onRequestEndEarly: () -> Unit = {},
     onDismissEndEarly: () -> Unit = {},
     onConfirmEndEarly: () -> Unit = {},
@@ -278,12 +285,14 @@ fun SetExecutionScreenContent(
                         )
 
                         if (uiState.trackingCompatibilityNotice != null) {
-                            Box(
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(Color(0xFFFFF4DC))
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 BasicText(
                                     text = uiState.trackingCompatibilityNotice,
@@ -291,7 +300,23 @@ fun SetExecutionScreenContent(
                                         fontSize = 12.sp,
                                         color = Color(0xFF92400E),
                                     ),
+                                    modifier = Modifier.weight(1f),
                                 )
+                                uiState.needsCalibrationForExerciseId?.let { calExId ->
+                                    BasicText(
+                                        text = "Calibrate",
+                                        style = PulseTheme.typography.label.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = PulseTheme.color.primary,
+                                        ),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { onOpenCalibrationClick(calExId) }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .testTag("button_set_calibrate_imu"),
+                                    )
+                                }
                             }
                         }
 
@@ -344,7 +369,69 @@ fun SetExecutionScreenContent(
                             isDeviceAssisted = uiState.isDeviceAssisted,
                             isFallbackManual = uiState.isFallbackManual,
                             isSimulated = uiState.isTelemetrySimulated,
+                            liveMotionChartState = uiState.liveMotionChartState,
+                            phase = uiState.phase,
                         )
+
+                        if (uiState.phase == SetExecutionPhase.TrackingPaused) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0xFFFFF8EC))
+                                    .border(1.dp, Color(0xFFFCD34D), RoundedCornerShape(16.dp))
+                                    .padding(14.dp)
+                                    .testTag("set_execution_tracking_paused_card"),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                BasicText(
+                                    text = "Sensor Tracking Paused",
+                                    style = PulseTheme.typography.cardTitle.copy(
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF92400E),
+                                    ),
+                                )
+                                BasicText(
+                                    text = uiState.trackingPausedReason
+                                        ?: "Sensor stream paused while BLE remained connected. Retry tracking or continue manually.",
+                                    style = PulseTheme.typography.contentPrimary.copy(
+                                        fontSize = 13.sp,
+                                        color = Color(0xFF78350F),
+                                    ),
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    val recoveryEnabled = !uiState.isBusyFinalizingOrSaving && !uiState.isStartingPhysical
+                                    SimActionChip(
+                                        label = "Retry Tracking",
+                                        onClick = { if (recoveryEnabled) onRetryTrackingAfterPause() },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("button_retry_tracking_after_pause"),
+                                    )
+                                    val calExId = uiState.needsCalibrationForExerciseId
+                                    if (calExId != null) {
+                                        SimActionChip(
+                                            label = "Recalibrate",
+                                            onClick = { if (recoveryEnabled) onOpenCalibrationClick(calExId) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("button_recalibrate_after_pause"),
+                                        )
+                                    }
+                                    SimActionChip(
+                                        label = "Continue Manually",
+                                        onClick = { if (recoveryEnabled) onContinueManually() },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("button_continue_manually_after_pause"),
+                                    )
+                                }
+                            }
+                        }
 
                         if (uiState.showSimulateButtons) {
                             Row(
@@ -386,17 +473,19 @@ fun SetExecutionScreenContent(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val primaryCaption = when (uiState.phase) {
-                            SetExecutionPhase.Ready -> "Start Set"
-                            SetExecutionPhase.Saving -> "Saving Set..."
-                            SetExecutionPhase.RecoverableError -> "Retry Finish Set"
+                        val primaryCaption = when {
+                            uiState.isSaving -> "Saving Set..."
+                            uiState.isFinalizing -> "Finishing Set..."
+                            uiState.isStartingPhysical -> "Starting Sensor..."
+                            uiState.phase == SetExecutionPhase.Ready -> "Start Set"
+                            uiState.phase == SetExecutionPhase.RecoverableError -> "Retry Finish Set"
                             else -> "Finish Set"
                         }
                         PulsePrimaryButton(
                             caption = primaryCaption,
                             icon = rememberVectorPainter(CheckMark),
-                            isEnabled = !uiState.isSaving && !uiState.showConnectionLostModal,
-                            isLoading = uiState.isSaving,
+                            isEnabled = !uiState.isBusyFinalizingOrSaving && !uiState.isStartingPhysical && !uiState.showConnectionLostModal,
+                            isLoading = uiState.isBusyFinalizingOrSaving || uiState.isStartingPhysical,
                             onClick = {
                                 if (uiState.phase == SetExecutionPhase.Ready) {
                                     onStartSetClick()
@@ -410,10 +499,20 @@ fun SetExecutionScreenContent(
                                 .testTag("button_set_execution_primary"),
                         )
 
+                        if (uiState.unresolvedFinalizationLoss && uiState.phase == SetExecutionPhase.RecoverableError) {
+                            SimActionChip(
+                                label = "Save Retained Reps (${uiState.totalDisplayedReps})",
+                                onClick = { if (!uiState.isBusyFinalizingOrSaving) onConfirmSaveRetainedReps() },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("button_confirm_save_retained_reps"),
+                            )
+                        }
+
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable(enabled = !uiState.isEndingEarly, onClick = onRequestEndEarly)
+                                .clickable(enabled = !uiState.isEndingEarly && !uiState.isBusyFinalizingOrSaving, onClick = onRequestEndEarly)
                                 .padding(horizontal = 14.dp, vertical = 8.dp)
                                 .testTag("button_set_execution_end_workout"),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),

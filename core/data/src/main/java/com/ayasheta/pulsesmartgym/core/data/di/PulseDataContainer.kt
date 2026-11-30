@@ -8,6 +8,10 @@ import com.ayasheta.pulsesmartgym.core.data.device.DefaultDeviceRepository
 import com.ayasheta.pulsesmartgym.core.data.device.FakeDeviceDataSource
 import com.ayasheta.pulsesmartgym.core.data.device.RealBleDeviceDataSource
 import com.ayasheta.pulsesmartgym.core.data.device.ble.AndroidBleTransport
+import com.ayasheta.pulsesmartgym.core.data.device.ble.BleProtocolConfig
+import com.ayasheta.pulsesmartgym.core.data.device.ble.PulseCaptureWriter
+import com.ayasheta.pulsesmartgym.core.data.motion.PhysicalMeasurementCoordinator
+import com.ayasheta.pulsesmartgym.core.data.motion.PulseMotionPipelineAdapter
 import com.ayasheta.pulsesmartgym.core.data.local.database.PulseDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +23,7 @@ import com.ayasheta.pulsesmartgym.core.data.local.database.RoomTransactionRunner
 import com.ayasheta.pulsesmartgym.core.data.local.preferences.PulsePreferencesDataSource
 import com.ayasheta.pulsesmartgym.core.data.local.preferences.pulsePreferencesDataStore
 import com.ayasheta.pulsesmartgym.core.data.repository.auth.LocalAuthRepository
+import com.ayasheta.pulsesmartgym.core.data.repository.calibration.RoomCalibrationRepository
 import com.ayasheta.pulsesmartgym.core.data.repository.exercise.RoomExerciseRepository
 import com.ayasheta.pulsesmartgym.core.data.repository.history.RoomWorkoutHistoryRepository
 import com.ayasheta.pulsesmartgym.core.data.repository.profile.DataStoreUserPreferencesRepository
@@ -26,6 +31,7 @@ import com.ayasheta.pulsesmartgym.core.data.repository.profile.RoomUserProfileRe
 import com.ayasheta.pulsesmartgym.core.data.repository.session.RoomWorkoutSessionRepository
 import com.ayasheta.pulsesmartgym.core.data.repository.workout.RoomWorkoutPlanRepository
 import com.ayasheta.pulsesmartgym.core.model.repository.AuthRepository
+import com.ayasheta.pulsesmartgym.core.model.repository.CalibrationRepository
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceRepository
 import com.ayasheta.pulsesmartgym.core.model.repository.ExerciseRepository
 import com.ayasheta.pulsesmartgym.core.model.repository.UserPreferencesRepository
@@ -53,6 +59,8 @@ open class PulseDataContainer(
             PulseDatabase.MIGRATION_2_3,
             PulseDatabase.MIGRATION_3_4,
             PulseDatabase.MIGRATION_4_5,
+            PulseDatabase.MIGRATION_5_6,
+            PulseDatabase.MIGRATION_6_7,
         ).build()
     }
 
@@ -113,6 +121,9 @@ open class PulseDataContainer(
     open val realBleDeviceDataSource: RealBleDeviceDataSource by lazy {
         RealBleDeviceDataSource(
             transport = AndroidBleTransport(appContext),
+            initialConfig = BleProtocolConfig.pulseImuV1Config(),
+            captureWriter = PulseCaptureWriter(File(appContext.filesDir, "ble_captures")),
+            allowZeroTokenCompatibility = false,
         )
     }
 
@@ -129,6 +140,19 @@ open class PulseDataContainer(
             preferencesDataSource = preferencesDataSource,
             transactionRunner = transactionRunner,
             allowDemoSignIn = isDebuggable,
+        )
+    }
+
+    open val calibrationRepository: CalibrationRepository by lazy {
+        RoomCalibrationRepository(database.calibrationDao())
+    }
+
+    open val physicalMeasurementCoordinator: PhysicalMeasurementCoordinator by lazy {
+        PhysicalMeasurementCoordinator(
+            deviceRepository = deviceRepository,
+            calibrationRepository = calibrationRepository,
+            pipelineAdapter = PulseMotionPipelineAdapter(deviceRepository = deviceRepository),
+            requireRuntimePlacementConfirmation = true,
         )
     }
 

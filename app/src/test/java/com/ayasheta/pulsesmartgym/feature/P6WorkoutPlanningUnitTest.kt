@@ -54,6 +54,16 @@ import org.junit.Test
 class P6WorkoutPlanningUnitTest {
 
     private lateinit var mainThreadSurrogate: kotlinx.coroutines.ExecutorCoroutineDispatcher
+    private val viewModelStore = androidx.lifecycle.ViewModelStore()
+
+    private fun <T : androidx.lifecycle.ViewModel> track(vm: T): T =
+        androidx.lifecycle.ViewModelProvider(
+            viewModelStore,
+            object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <M : androidx.lifecycle.ViewModel> create(modelClass: Class<M>): M = vm as M
+            },
+        )["vm_${System.nanoTime()}", vm::class.java]
 
     @Before
     fun setUp() {
@@ -63,6 +73,7 @@ class P6WorkoutPlanningUnitTest {
 
     @After
     fun tearDown() {
+        viewModelStore.clear()
         Dispatchers.resetMain()
         mainThreadSurrogate.close()
     }
@@ -86,7 +97,7 @@ class P6WorkoutPlanningUnitTest {
         val authRepo = InMemoryAuthRepo(AuthState.Authenticated(user("owner_a")))
         val planRepo = InMemoryWorkoutPlanRepo()
         val exerciseRepo = InMemoryExerciseRepo()
-        val vm = MyWorkoutsViewModel(authRepo, planRepo, exerciseRepo)
+        val vm = track(MyWorkoutsViewModel(authRepo, planRepo, exerciseRepo))
         val collectJob = launch { vm.uiState.collect {} }
 
         val emptyState = vm.uiState.awaitValue { it is MyWorkoutsUiState.Loaded } as MyWorkoutsUiState.Loaded
@@ -123,7 +134,7 @@ class P6WorkoutPlanningUnitTest {
             exerciseRepository = exerciseRepo,
             userPreferencesRepository = prefsRepo,
             selectionBridge = bridge,
-        )
+        ).also { track(it) }
         vm.uiState.awaitValue { !it.isLoading && it.ownerId != null }
 
         // Blank name rejected
@@ -216,7 +227,7 @@ class P6WorkoutPlanningUnitTest {
             exerciseRepository = exerciseRepo,
             userPreferencesRepository = prefsRepo,
             selectionBridge = bridge,
-        )
+        ).also { track(it) }
         val loaded = vm.uiState.awaitValue { !it.isLoading && it.draft.exercises.size == 2 }
         assertEquals("8–10", loaded.draft.exercises[0].repsDisplay)
         assertEquals("Mixed", loaded.draft.exercises[0].restDisplay)
@@ -254,7 +265,7 @@ class P6WorkoutPlanningUnitTest {
             authRepository = authRepo,
             exerciseRepository = exerciseRepo,
             selectionBridge = bridge,
-        )
+        ).also { track(it) }
         val collectJob = launch { vm.uiState.collect {} }
 
         val initial = vm.uiState.awaitValue { !it.isLoading }
@@ -297,7 +308,7 @@ class P6WorkoutPlanningUnitTest {
             workoutPlanRepository = planRepo,
             exerciseRepository = exerciseRepo,
             userPreferencesRepository = prefsRepo,
-        )
+        ).also { track(it) }
         val collectJob = launch { vm.uiState.collect {} }
 
         val loaded = vm.uiState.awaitValue { it is WorkoutDetailsUiState.Loaded } as WorkoutDetailsUiState.Loaded
@@ -371,7 +382,7 @@ class P6WorkoutPlanningUnitTest {
             exerciseRepository = exerciseRepo,
             userPreferencesRepository = prefsRepo,
             selectionBridge = bridge,
-        )
+        ).also { track(it) }
         val loaded = vm.uiState.awaitValue { !it.isLoading && it.draft.exercises.size == 2 }
         assertTrue(loaded.hasUnresolvedExercises)
         assertFalse(loaded.canSubmit)
@@ -418,7 +429,7 @@ class P6WorkoutPlanningUnitTest {
             authRepository = authRepo,
             exerciseRepository = exerciseRepo,
             selectionBridge = bridge,
-        )
+        ).also { track(it) }
         val pickerACollect = launch { pickerA.uiState.collect {} }
         pickerA.uiState.awaitValue { !it.isLoading }
         pickerA.toggleExercise("ex_cable_row")
@@ -442,7 +453,7 @@ class P6WorkoutPlanningUnitTest {
             authRepository = authRepo,
             exerciseRepository = exerciseRepo,
             selectionBridge = bridge,
-        )
+        ).also { track(it) }
         val picker1Collect = launch { pickerEdit1.uiState.collect {} }
         pickerEdit1.uiState.awaitValue { !it.isLoading }
         pickerEdit1.toggleExercise("ex_lateral_raise")

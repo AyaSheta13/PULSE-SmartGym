@@ -26,6 +26,7 @@ data class SetExecutionDraft(
     val trackingMode: TrackingMode = if (repRecords.isNotEmpty()) TrackingMode.DEVICE_ASSISTED else TrackingMode.MANUAL,
     val hadDeviceTracking: Boolean,
     val isManualFallback: Boolean = false,
+    val revision: Long = 0L,
 )
 
 class SetDraftStore {
@@ -79,7 +80,8 @@ class SetDraftStore {
 object SetDraftSavedStateCodec {
     const val MAX_SAVED_LEDGER_RECORDS = 100
     const val MAX_SAVED_EVENT_IDS = 120
-    private const val VERSION = "v1"
+    private const val VERSION_V1 = "v1"
+    private const val VERSION_V2 = "v2"
 
     private fun enc(s: String): String =
         s.replace("%", "%25").replace("|", "%7C").replace(";", "%3B").replace(",", "%2C")
@@ -105,11 +107,20 @@ object SetDraftSavedStateCodec {
                 r.linearRomCm?.toString().orEmpty(),
                 r.origin.name,
                 r.peakAccelerationMetersPerSecondSquared?.toString().orEmpty(),
+                r.eventId?.let(::enc).orEmpty(),
+                r.trackingWindowId?.let(::enc).orEmpty(),
+                r.connectionGeneration?.toString().orEmpty(),
+                r.streamEpoch?.toString().orEmpty(),
+                r.profileId?.let(::enc).orEmpty(),
+                r.profileVersion?.toString().orEmpty(),
+                r.calibrationRevision?.toString().orEmpty(),
+                r.recordedAtEpochMs?.toString().orEmpty(),
+                r.metricDefinition?.let(::enc).orEmpty(),
             ).joinToString(",")
         }
         val eventsEncoded = draft.acceptedEventIds.joinToString(";") { enc(it) }
         return listOf(
-            VERSION,
+            VERSION_V2,
             enc(draft.ownerId),
             draft.environment.name,
             enc(draft.sessionId),
@@ -127,6 +138,7 @@ object SetDraftSavedStateCodec {
             draft.isManualFallback.toString(),
             repsEncoded,
             eventsEncoded,
+            draft.revision.coerceAtLeast(0L).toString(),
         ).joinToString("|")
     }
 
@@ -141,7 +153,10 @@ object SetDraftSavedStateCodec {
     ): SetExecutionDraft? {
         if (raw.isNullOrBlank()) return null
         val parts = raw.split("|")
-        if (parts.size != 18 || parts[0] != VERSION) return null
+        val version = parts.firstOrNull() ?: return null
+        val isV1 = version == VERSION_V1 && parts.size == 18
+        val isV2 = version == VERSION_V2 && parts.size == 19
+        if (!isV1 && !isV2) return null
         val ownerId = dec(parts[1])
         if (ownerId != expectedOwnerId) return null
         val env = runCatching { ExecutionEnvironmentKind.valueOf(parts[2]) }.getOrNull() ?: return null
@@ -153,11 +168,15 @@ object SetDraftSavedStateCodec {
             return null
         }
         val windowId = dec(parts[6])
-        val expectedWindow = "${expectedSessionId}_${expectedExerciseId}_${expectedSetIndex}"
-        if (windowId != expectedWindow) return null
+        if (windowId.isBlank()) return null
         val fullReps = parts[7].toIntOrNull() ?: return null
         val partialReps = parts[8].toIntOrNull() ?: return null
         if (fullReps < 0 || partialReps < 0) return null
+        val revision = if (isV2) {
+            parts[18].toLongOrNull()?.takeIf { it >= 0L } ?: return null
+        } else {
+            0L
+        }
         val origin = runCatching { MeasurementOrigin.valueOf(parts[9]) }.getOrNull() ?: return null
         val load = if (parts[10].isEmpty()) {
             null
@@ -178,7 +197,8 @@ object SetDraftSavedStateCodec {
             if (repTokens.size > MAX_SAVED_LEDGER_RECORDS) return null
             for (token in repTokens) {
                 val f = token.split(",")
-                if (f.size != 8 && f.size != 9) return null
+                if (isV1 && f.size != 8 && f.size != 9) return null
+                if (isV2 && f.size != 18) return null
                 val cls = runCatching { RepClassification.valueOf(f[1]) }.getOrNull() ?: return null
                 val dur = if (f[2].isEmpty()) null else f[2].toLongOrNull() ?: return null
                 val con = if (f[3].isEmpty()) null else f[3].toLongOrNull() ?: return null
@@ -193,6 +213,37 @@ object SetDraftSavedStateCodec {
                 if (ang != null && (!ang.isFinite() || ang < 0.0)) return null
                 if (lin != null && (!lin.isFinite() || lin < 0.0)) return null
                 if (accel != null && (!accel.isFinite() || accel < 0.0)) return null
+
+                val eventId = if (isV2 && f[9].isNotEmpty()) dec(f[9]) else null
+                val repWinId = if (isV2 && f[10].isNotEmpty()) dec(f[10]) else null
+                val connGen = if (isV2 && f[11].isNotEmpty()) {
+                    f[11].toLongOrNull()?.takeIf { it >= 0L } ?: return null
+                } else {
+                    null
+                }
+                val streamEpoch = if (isV2 && f[12].isNotEmpty()) {
+                    f[12].toLongOrNull()?.takeIf { it >= 0L } ?: return null
+                } else {
+                    null
+                }
+                val profileId = if (isV2 && f[13].isNotEmpty()) dec(f[13]) else null
+                val profileVer = if (isV2 && f[14].isNotEmpty()) {
+                    f[14].toIntOrNull()?.takeIf { it > 0 } ?: return null
+                } else {
+                    null
+                }
+                val calRev = if (isV2 && f[15].isNotEmpty()) {
+                    f[15].toLongOrNull()?.takeIf { it >= 0L } ?: return null
+                } else {
+                    null
+                }
+                val recordedAt = if (isV2 && f[16].isNotEmpty()) {
+                    f[16].toLongOrNull()?.takeIf { it >= 0L } ?: return null
+                } else {
+                    null
+                }
+                val metricDef = if (isV2 && f[17].isNotEmpty()) dec(f[17]) else null
+
                 parsedReps.add(
                     RepMeasurement(
                         repIndex = parsedReps.size + 1,
@@ -204,6 +255,15 @@ object SetDraftSavedStateCodec {
                         linearRomCm = lin,
                         peakAccelerationMetersPerSecondSquared = accel,
                         origin = org,
+                        eventId = eventId,
+                        trackingWindowId = repWinId,
+                        connectionGeneration = connGen,
+                        streamEpoch = streamEpoch,
+                        profileId = profileId,
+                        profileVersion = profileVer,
+                        calibrationRevision = calRev,
+                        recordedAtEpochMs = recordedAt,
+                        metricDefinition = metricDef,
                     ),
                 )
             }
@@ -248,6 +308,7 @@ object SetDraftSavedStateCodec {
             trackingMode = mode,
             hadDeviceTracking = hadDevice,
             isManualFallback = fallback,
+            revision = revision,
         )
     }
 }

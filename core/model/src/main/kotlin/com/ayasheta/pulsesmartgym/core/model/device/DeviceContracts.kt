@@ -22,6 +22,7 @@ enum class TrackingMode {
 enum class MeasurementOrigin {
     MANUAL_INPUT,
     SENSOR_TELEMETRY,
+    INCOMPLETE_SENSOR_TELEMETRY,
     SIMULATED_TELEMETRY,
     MANUAL_CORRECTION,
 }
@@ -41,4 +42,13 @@ data class RepMeasurement(
     val linearRomCm: Double? = null,
     val peakAccelerationMetersPerSecondSquared: Double? = null,
     val origin: MeasurementOrigin = MeasurementOrigin.MANUAL_INPUT,
+    val eventId: String? = null,
+    val trackingWindowId: String? = null,
+    val connectionGeneration: Long? = null,
+    val streamEpoch: Long? = null,
+    val profileId: String? = null,
+    val profileVersion: Int? = null,
+    val calibrationRevision: Long? = null,
+    val recordedAtEpochMs: Long? = null,
+    val metricDefinition: String? = null,
 )

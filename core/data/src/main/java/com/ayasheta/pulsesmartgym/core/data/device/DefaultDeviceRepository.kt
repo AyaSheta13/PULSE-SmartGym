@@ -4,11 +4,15 @@ import com.ayasheta.pulsesmartgym.core.model.device.DeviceDataSource
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceDescriptor
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceEvent
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceLinkState
+import com.ayasheta.pulsesmartgym.core.model.device.DeviceOperationError
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceOperationResult
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceProviderType
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceRepository
 import com.ayasheta.pulsesmartgym.core.model.device.HardwareDataOrigin
 import com.ayasheta.pulsesmartgym.core.model.device.HardwareDiagnosticsSnapshot
+import com.ayasheta.pulsesmartgym.core.model.device.ImuDeviceStatus
+import com.ayasheta.pulsesmartgym.core.model.device.ImuSample
+import com.ayasheta.pulsesmartgym.core.model.device.PulseImuCommand
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -19,6 +23,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 
@@ -51,6 +56,24 @@ class DefaultDeviceRepository(
 
     override val events: Flow<DeviceEvent> = _activeProviderType
         .flatMapLatest { currentSource(it).events }
+
+    override val imuSamples: Flow<ImuSample> = _activeProviderType
+        .flatMapLatest { provider ->
+            when (provider) {
+                DeviceProviderType.REAL_BLE -> realBleDataSource.imuSamples
+                DeviceProviderType.SIMULATED -> emptyFlow()
+            }
+        }
+
+    override val measurementInputs: Flow<com.ayasheta.pulsesmartgym.core.model.device.ImuMeasurementInput> = _activeProviderType
+        .flatMapLatest { provider ->
+            when (provider) {
+                DeviceProviderType.REAL_BLE -> realBleDataSource.measurementInputs
+                DeviceProviderType.SIMULATED -> emptyFlow()
+            }
+        }
+
+    override val deviceStatus: StateFlow<ImuDeviceStatus?> = realBleDataSource.deviceStatus
 
     override val diagnostics: StateFlow<HardwareDiagnosticsSnapshot> = combine(
         _activeProviderType,
@@ -93,6 +116,15 @@ class DefaultDeviceRepository(
     override suspend fun disconnect(): DeviceOperationResult = currentSource().disconnect()
 
     override suspend fun reconnect(): DeviceOperationResult = currentSource().reconnect()
+
+    override suspend fun sendCommand(command: PulseImuCommand): DeviceOperationResult =
+        when (_activeProviderType.value) {
+            DeviceProviderType.REAL_BLE -> realBleDataSource.sendCommand(command)
+            DeviceProviderType.SIMULATED -> DeviceOperationResult.Failure(
+                error = DeviceOperationError.INVALID_STATE,
+                message = "Firmware commands are only supported on physical BLE devices.",
+            )
+        }
 
     override fun setDemoSessionActive(active: Boolean) {
         _isDemoSessionActive.value = active

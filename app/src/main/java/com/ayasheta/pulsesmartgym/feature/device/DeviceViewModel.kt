@@ -10,6 +10,8 @@ import com.ayasheta.pulsesmartgym.core.model.device.DeviceLinkState
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceOperationError
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceProviderType
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceRepository
+import com.ayasheta.pulsesmartgym.core.model.device.HardwareDiagnosticsSnapshot
+import com.ayasheta.pulsesmartgym.core.model.device.ImuDeviceStatus
 import com.ayasheta.pulsesmartgym.core.model.profile.AuthState
 import com.ayasheta.pulsesmartgym.core.model.repository.AuthRepository
 import com.ayasheta.pulsesmartgym.feature.device.permissions.BluetoothReadinessState
@@ -27,6 +29,7 @@ enum class DiscoveryScreenStage {
     CONNECTING,
     CONNECTED_SUCCESS,
     CONNECTION_FAILED,
+    CONNECTION_LOST,
     PROTOCOL_NOT_CONFIGURED,
     PERMISSION_OR_BLUETOOTH_BLOCKED,
 }
@@ -39,6 +42,8 @@ data class DeviceUiState(
     val bluetoothReadiness: BluetoothReadinessState = BluetoothReadinessState.READY,
     val discoveryStage: DiscoveryScreenStage = DiscoveryScreenStage.SEARCHING,
     val showTroubleshootingInfo: Boolean = false,
+    val diagnostics: HardwareDiagnosticsSnapshot = HardwareDiagnosticsSnapshot(),
+    val deviceStatus: ImuDeviceStatus? = null,
 )
 
 class DeviceViewModel(
@@ -69,8 +74,17 @@ class DeviceViewModel(
         deviceRepository.discoveredDevices,
         deviceRepository.activeProviderType,
         deviceRepository.isDemoSessionActive,
-        combine(bluetoothReadinessFlow, showTroubleshootingFlow) { r, t -> r to t },
-    ) { link, devices, provider, isDemo, (readiness, troubleshooting) ->
+        combine(
+            bluetoothReadinessFlow,
+            showTroubleshootingFlow,
+            deviceRepository.diagnostics,
+            deviceRepository.deviceStatus,
+        ) { r, t, diag, status -> QuadState(r, t, diag, status) },
+    ) { link, devices, provider, isDemo, extra ->
+        val readiness = extra.readiness
+        val troubleshooting = extra.troubleshooting
+        val diag = extra.diagnostics
+        val status = extra.deviceStatus
         val stage = when {
             provider == DeviceProviderType.REAL_BLE &&
                 link.lastError == DeviceOperationError.PROTOCOL_NOT_CONFIGURED ->
@@ -80,6 +94,7 @@ class DeviceViewModel(
                 DiscoveryScreenStage.PERMISSION_OR_BLUETOOTH_BLOCKED
             link.phase == DeviceConnectionState.SCANNING -> DiscoveryScreenStage.SEARCHING
             link.phase == DeviceConnectionState.CONNECTING -> DiscoveryScreenStage.CONNECTING
+            link.phase == DeviceConnectionState.CONNECTION_LOST -> DiscoveryScreenStage.CONNECTION_LOST
             link.phase == DeviceConnectionState.FAILED -> DiscoveryScreenStage.CONNECTION_FAILED
             link.phase == DeviceConnectionState.CONNECTED -> DiscoveryScreenStage.CONNECTED_SUCCESS
             link.hasSearched && devices.isEmpty() -> DiscoveryScreenStage.NO_DEVICES
@@ -94,11 +109,20 @@ class DeviceViewModel(
             bluetoothReadiness = readiness,
             discoveryStage = stage,
             showTroubleshootingInfo = troubleshooting,
+            diagnostics = diag,
+            deviceStatus = status,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = DeviceUiState(),
+    )
+
+    private data class QuadState(
+        val readiness: BluetoothReadinessState,
+        val troubleshooting: Boolean,
+        val diagnostics: HardwareDiagnosticsSnapshot,
+        val deviceStatus: ImuDeviceStatus?,
     )
 
     fun selectProvider(providerType: DeviceProviderType) {

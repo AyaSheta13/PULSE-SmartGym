@@ -123,7 +123,22 @@ object WorkoutPerformanceAnalytics {
         exercise.sourceExerciseId ?: "unmapped:${exercise.sessionId}:${exercise.id}"
 
     private fun isSensorOrigin(origin: MeasurementOrigin): Boolean =
-        origin == MeasurementOrigin.SENSOR_TELEMETRY || origin == MeasurementOrigin.SIMULATED_TELEMETRY
+        origin == MeasurementOrigin.SENSOR_TELEMETRY ||
+            origin == MeasurementOrigin.INCOMPLETE_SENSOR_TELEMETRY ||
+            origin == MeasurementOrigin.SIMULATED_TELEMETRY
+
+    private fun hasCompatibleAccelerationDefinitions(reps: List<RepMeasurement>): Boolean {
+        val accelReps = reps.filter { it.validPeakAccel() != null }
+        if (accelReps.size <= 1) return true
+        val defs = accelReps.mapNotNull { it.metricDefinition }.toSet()
+        if (defs.size > 1) return false
+        val hasSim = accelReps.any { it.origin == MeasurementOrigin.SIMULATED_TELEMETRY }
+        val hasPhysical = accelReps.any {
+            it.origin == MeasurementOrigin.SENSOR_TELEMETRY ||
+                it.origin == MeasurementOrigin.INCOMPLETE_SENSOR_TELEMETRY
+        }
+        return !(hasSim && hasPhysical)
+    }
 
     private fun isManualOrigin(origin: MeasurementOrigin): Boolean =
         origin == MeasurementOrigin.MANUAL_INPUT || origin == MeasurementOrigin.MANUAL_CORRECTION
@@ -164,10 +179,13 @@ object WorkoutPerformanceAnalytics {
         val hasUnsupportedAngular = !config.supportsAngularRom && reps.any { it.validAngularRom() != null }
         val hasUnsupportedLinear = !config.supportsLinearRom && reps.any { it.validLinearRom() != null }
         val hasUnsupportedAccel = !config.supportsPeakAcceleration && reps.any { it.validPeakAccel() != null }
-        if (hasUnsupportedAngular || hasUnsupportedLinear || hasUnsupportedAccel) {
+        if (hasUnsupportedAngular || hasUnsupportedLinear || hasUnsupportedAccel || !hasCompatibleAccelerationDefinitions(reps)) {
             return MeasurementCompatibilityStatus.INCOMPATIBLE to calibrationVersion
         }
-        val hasPhysicalSensor = reps.any { it.origin == MeasurementOrigin.SENSOR_TELEMETRY }
+        val hasPhysicalSensor = reps.any {
+            it.origin == MeasurementOrigin.SENSOR_TELEMETRY ||
+                it.origin == MeasurementOrigin.INCOMPLETE_SENSOR_TELEMETRY
+        }
         val hasOnlySimulated = reps.isNotEmpty() && reps.all { it.origin == MeasurementOrigin.SIMULATED_TELEMETRY || isManualOrigin(it.origin) }
         return when {
             hasPhysicalSensor && calibrationVersion == null ->
@@ -269,7 +287,11 @@ object WorkoutPerformanceAnalytics {
             }
 
             val durations = allReps.mapNotNull { it.validDurationMs() }
-            val accels = if (config.supportsPeakAcceleration) allReps.mapNotNull { it.validPeakAccel() } else emptyList()
+            val accels = if (config.supportsPeakAcceleration && hasCompatibleAccelerationDefinitions(allReps)) {
+                allReps.mapNotNull { it.validPeakAccel() }
+            } else {
+                emptyList()
+            }
             val angularRoms = if (config.supportsAngularRom) allReps.mapNotNull { it.validAngularRom() } else emptyList()
             val linearRoms = if (config.supportsLinearRom) allReps.mapNotNull { it.validLinearRom() } else emptyList()
 
@@ -307,16 +329,21 @@ object WorkoutPerformanceAnalytics {
         val exercisesWithAngular = exerciseSummaries.filter { it.angularRomSampleCount > 0 }
         val exercisesWithLinear = exerciseSummaries.filter { it.linearRomSampleCount > 0 }
 
-        return SessionPerformanceSummary(
-            totalRecordedReps = exerciseSummaries.sumOf { it.totalRecordedReps },
-            measuredRepCount = exerciseSummaries.sumOf { it.measuredRepCount },
-            fullRepCount = sessionFullReps,
-            partialRepCount = sessionPartialReps,
-            sensorClassifiedFullRepCount = exerciseSummaries.sumOf { it.sensorClassifiedFullRepCount },
-            sensorClassifiedPartialRepCount = exerciseSummaries.sumOf { it.sensorClassifiedPartialRepCount },
-            manualRepCount = exerciseSummaries.sumOf { it.manualRepCount },
-            averageRepDurationMs = if (allEligibleDurations.isEmpty()) null else allEligibleDurations.sum() / allEligibleDurations.size,
-            maxPeakAccelerationMps2 = allEligibleAccels.maxOrNull(),
+            val sessionAccelReps = session.exercises.flatMap { ex ->
+                ex.performedSets.flatMap { it.repRecords }
+            }.filter { it.validPeakAccel() != null }
+            val sessionAccelComparable = hasCompatibleAccelerationDefinitions(sessionAccelReps)
+
+            return SessionPerformanceSummary(
+                totalRecordedReps = exerciseSummaries.sumOf { it.totalRecordedReps },
+                measuredRepCount = exerciseSummaries.sumOf { it.measuredRepCount },
+                fullRepCount = sessionFullReps,
+                partialRepCount = sessionPartialReps,
+                sensorClassifiedFullRepCount = exerciseSummaries.sumOf { it.sensorClassifiedFullRepCount },
+                sensorClassifiedPartialRepCount = exerciseSummaries.sumOf { it.sensorClassifiedPartialRepCount },
+                manualRepCount = exerciseSummaries.sumOf { it.manualRepCount },
+                averageRepDurationMs = if (allEligibleDurations.isEmpty()) null else allEligibleDurations.sum() / allEligibleDurations.size,
+                maxPeakAccelerationMps2 = if (sessionAccelComparable) allEligibleAccels.maxOrNull() else null,
             averageAngularRomDegrees = if (exercisesWithAngular.size == 1) exercisesWithAngular.first().averageAngularRomDegrees else null,
             averageLinearRomCm = if (exercisesWithLinear.size == 1) exercisesWithLinear.first().averageLinearRomCm else null,
             exerciseSummaries = exerciseSummaries,

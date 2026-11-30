@@ -79,6 +79,15 @@ internal fun RepRecordEntity.toDomain(): RepMeasurement = RepMeasurement(
     linearRomCm = linearRomCm,
     peakAccelerationMetersPerSecondSquared = peakAccelerationMetersPerSecondSquared,
     origin = origin,
+    eventId = eventId,
+    trackingWindowId = trackingWindowId,
+    connectionGeneration = connectionGeneration,
+    streamEpoch = streamEpoch,
+    profileId = profileId,
+    profileVersion = profileVersion,
+    calibrationRevision = calibrationRevision,
+    recordedAtEpochMs = recordedAtEpochMs,
+    metricDefinition = metricDefinition,
 )
 
 internal fun PerformedSetEntity.toDomain(repRecords: List<RepMeasurement> = emptyList()): PerformedSet = PerformedSet(
@@ -94,6 +103,10 @@ internal fun PerformedSetEntity.toDomain(repRecords: List<RepMeasurement> = empt
     origin = origin,
     durationMs = durationMs,
     repRecords = repRecords,
+    trackingWindowId = trackingWindowId,
+    profileId = profileId,
+    profileVersion = profileVersion,
+    calibrationRevision = calibrationRevision,
 )
 
 internal fun PerformedSetWithReps.toDomain(): PerformedSet = performedSet.toDomain(

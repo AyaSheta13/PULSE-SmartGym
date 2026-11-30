@@ -42,11 +42,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ayasheta.pulsesmartgym.core.designsystem.component.button.Button as PulsePrimaryButton
 import com.ayasheta.pulsesmartgym.core.designsystem.vectors.CheckMark
 import com.ayasheta.pulsesmartgym.core.designsystem.theme.PulseTheme
+import com.ayasheta.pulsesmartgym.core.model.device.CalibrationPhase
 import com.ayasheta.pulsesmartgym.core.model.device.ConnectionDiagnosticStage
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceConnectionState
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceDescriptor
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceProviderType
 import com.ayasheta.pulsesmartgym.core.model.device.DiagnosticStageStatus
+import com.ayasheta.pulsesmartgym.core.model.device.ImuStreamState
 import com.ayasheta.pulsesmartgym.feature.device.DeviceUiState
 import com.ayasheta.pulsesmartgym.feature.device.DeviceViewModel
 import com.ayasheta.pulsesmartgym.feature.device.DiscoveryScreenStage
@@ -138,6 +140,7 @@ fun DeviceDiscoveryScreenContent(
         DiscoveryScreenStage.NO_DEVICES -> "Device Discovery"
         DiscoveryScreenStage.CONNECTING -> "Connecting"
         DiscoveryScreenStage.CONNECTED_SUCCESS -> "Device Connected"
+        DiscoveryScreenStage.CONNECTION_LOST -> "Connection Lost"
         DiscoveryScreenStage.CONNECTION_FAILED -> "Device Discovery"
         DiscoveryScreenStage.PROTOCOL_NOT_CONFIGURED,
         DiscoveryScreenStage.PERMISSION_OR_BLUETOOTH_BLOCKED,
@@ -353,7 +356,11 @@ fun DeviceDiscoveryScreenContent(
                             ),
                         )
                         BasicText(
-                            text = "Select a device to test simulated BLE connection. PULSE-001 and PULSE-002 demonstrate prototype pairing.",
+                            text = if (uiState.activeProviderType == DeviceProviderType.SIMULATED) {
+                                "Select a device to test simulated BLE connection. PULSE-001 and PULSE-002 demonstrate prototype pairing."
+                            } else {
+                                "Select your nearby PULSE-IMU-01 sensor pod to establish a Bluetooth Low Energy GATT connection."
+                            },
                             style = PulseTheme.typography.contentPrimary.copy(
                                 fontSize = 13.sp,
                                 lineHeight = 18.sp,
@@ -441,7 +448,9 @@ fun DeviceDiscoveryScreenContent(
                 }
 
                 DiscoveryScreenStage.CONNECTING -> {
-                    val deviceName = uiState.linkState.selectedDevice?.name ?: "PULSE-001"
+                    val isSimulated = uiState.activeProviderType == DeviceProviderType.SIMULATED
+                    val deviceName = uiState.linkState.selectedDevice?.name
+                        ?: if (isSimulated) "PULSE-001" else "PULSE-IMU-01"
                     Spacer(modifier = Modifier.height(16.dp))
                     BluetoothRadarIndicator(isAnimating = enableAnimations)
                     BasicText(
@@ -458,7 +467,11 @@ fun DeviceDiscoveryScreenContent(
                         ),
                     )
                     BasicText(
-                        text = "Simulated BLE Pairing • Tap Cancel anytime",
+                        text = if (isSimulated) {
+                            "Simulated BLE Pairing • Tap Cancel anytime"
+                        } else {
+                            "BLE GATT Connection • Tap Cancel anytime"
+                        },
                         style = PulseTheme.typography.contentPrimary.copy(
                             fontSize = 14.sp,
                             color = Color(0xFF7A7570),
@@ -467,7 +480,11 @@ fun DeviceDiscoveryScreenContent(
                     DiagnosticsCard(
                         title = null,
                         stages = uiState.linkState.diagnosticStages,
-                        footerNote = "* Simulated prototype connection sequence",
+                        footerNote = if (isSimulated) {
+                            "* Simulated prototype connection sequence"
+                        } else {
+                            "Live BLE GATT discovery, MTU 247, and CCCD subscription"
+                        },
                         errorLine = null,
                     )
                     OutlinedActionButton(
@@ -492,7 +509,9 @@ fun DeviceDiscoveryScreenContent(
 
                 DiscoveryScreenStage.CONNECTION_FAILED -> {
                     val link = uiState.linkState
-                    val deviceName = link.selectedDevice?.name ?: "PULSE-001"
+                    val isSimulated = uiState.activeProviderType == DeviceProviderType.SIMULATED || link.isSimulated
+                    val deviceName = link.selectedDevice?.name
+                        ?: if (isSimulated) "PULSE-001" else "PULSE-IMU-01"
                     Spacer(modifier = Modifier.height(12.dp))
                     Box(
                         modifier = Modifier
@@ -520,9 +539,16 @@ fun DeviceDiscoveryScreenContent(
                     )
                     BasicText(
                         text = buildAnnotatedString {
-                            append("Simulated handshake timed out with ")
-                            withStyle(SpanStyle(color = WorkoutPalette.PrimaryCoral, fontWeight = FontWeight.SemiBold)) {
-                                append(deviceName)
+                            if (isSimulated) {
+                                append("Simulated handshake timed out with ")
+                            } else {
+                                append(link.failureReason ?: "Could not complete BLE connection with ")
+                                if (link.failureReason == null) append("")
+                            }
+                            if (isSimulated || link.failureReason == null) {
+                                withStyle(SpanStyle(color = WorkoutPalette.PrimaryCoral, fontWeight = FontWeight.SemiBold)) {
+                                    append(deviceName)
+                                }
                             }
                         },
                         style = PulseTheme.typography.contentPrimary.copy(
@@ -543,8 +569,16 @@ fun DeviceDiscoveryScreenContent(
                     DiagnosticsCard(
                         title = "Connection Diagnostics",
                         stages = link.diagnosticStages,
-                        footerNote = "* Simulated failure scenario for prototype demonstration",
-                        errorLine = "Error: ${link.failureCode ?: "SIM_TIMEOUT_0x18"}",
+                        footerNote = if (isSimulated) {
+                            "* Simulated failure scenario for prototype demonstration"
+                        } else {
+                            "Check Bluetooth settings, Nearby Devices permission, and pod power."
+                        },
+                        errorLine = when {
+                            isSimulated -> "Error: ${link.failureCode ?: "SIM_TIMEOUT_0x18"}"
+                            link.failureCode != null -> "Error: ${link.failureCode}"
+                            else -> link.failureReason
+                        },
                     )
                     PulsePrimaryButton(
                         caption = "Retry Connection",
@@ -561,9 +595,72 @@ fun DeviceDiscoveryScreenContent(
                     )
                 }
 
+                DiscoveryScreenStage.CONNECTION_LOST -> {
+                    val link = uiState.linkState
+                    val deviceName = link.selectedDevice?.name ?: "PULSE-IMU-01"
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color.White)
+                            .border(BorderStroke(1.dp, Color(0xFFFDE68A)), RoundedCornerShape(18.dp))
+                            .padding(22.dp)
+                            .testTag("discovery_connection_lost_card"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BasicText(
+                            text = "Connection Lost",
+                            style = PulseTheme.typography.sectionTitle.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFD97706),
+                            ),
+                        )
+                        BasicText(
+                            text = link.failureReason ?: "Lost BLE connection to $deviceName. Keep the pod powered and nearby to reconnect.",
+                            style = PulseTheme.typography.contentPrimary.copy(
+                                fontSize = 14.sp,
+                                color = Color(0xFF6B6763),
+                                textAlign = TextAlign.Center,
+                            ),
+                        )
+                    }
+                    PulsePrimaryButton(
+                        caption = "Reconnect Device",
+                        onClick = onRetryConnectionClick,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("button_reconnect_lost_device"),
+                    )
+                    OutlinedActionButton(
+                        caption = "Search Again",
+                        onClick = onRescanClick,
+                        modifier = Modifier.testTag("button_rescan_after_loss"),
+                    )
+                }
+
                 DiscoveryScreenStage.CONNECTED_SUCCESS -> {
                     val link = uiState.linkState
-                    val deviceName = link.selectedDevice?.name ?: "PULSE-001"
+                    val isSimulated = uiState.activeProviderType == DeviceProviderType.SIMULATED || link.isSimulated
+                    val deviceName = link.selectedDevice?.name
+                        ?: if (isSimulated) "PULSE-001" else "PULSE-IMU-01"
+                    val diag = uiState.diagnostics
+                    val status = uiState.deviceStatus
+                    val subtitle = when {
+                        isSimulated -> "Simulated workout auto-tracking demonstration is ready."
+                        status == null || !diag.initialStatusValidated ->
+                            "BLE link established. Validating IMU hardware status..."
+                        !status.imuOk || status.calMotionErr ->
+                            "BLE connected, but IMU sensor fault detected."
+                        status.rawMode || diag.calibrationPhase != CalibrationPhase.CALIBRATED ->
+                            "BLE connected. Firmware gyro calibration required before tracking."
+                        diag.latestImuSample == null ->
+                            "BLE connected and IMU healthy. Waiting for sensor stream."
+                        else ->
+                            "BLE connected, IMU healthy, and sensor stream active. Calibrate Curl or Squat before starting."
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -598,7 +695,7 @@ fun DeviceDiscoveryScreenContent(
                             ),
                         )
                         BasicText(
-                            text = "Simulated workout auto-tracking demonstration is ready.",
+                            text = subtitle,
                             style = PulseTheme.typography.contentPrimary.copy(
                                 fontSize = 13.sp,
                                 color = Color(0xFF0A8F63),
@@ -617,7 +714,11 @@ fun DeviceDiscoveryScreenContent(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         BasicText(
-                            text = "Connection Details (Demonstration Profile)",
+                            text = if (isSimulated) {
+                                "Connection Details (Demonstration Profile)"
+                            } else {
+                                "Connection Details (PULSE-IMU-01)"
+                            },
                             style = PulseTheme.typography.cardTitle.copy(
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
@@ -625,15 +726,59 @@ fun DeviceDiscoveryScreenContent(
                             ),
                         )
                         DetailRow("Selected Device", deviceName)
-                        DetailRow("Connection State", "Connected • Simulated Link")
-                        if (link.batteryPercent != null) {
-                            DetailRow("Simulated Battery", "${link.batteryPercent}% • Sample Telemetry")
+                        if (isSimulated) {
+                            DetailRow("Connection State", "Connected • Simulated Link")
+                            if (link.batteryPercent != null) {
+                                DetailRow("Simulated Battery", "${link.batteryPercent}% • Sample Telemetry")
+                            }
+                            DetailRow(
+                                "Tracking Demo",
+                                "Auto Reps & Classification Ready",
+                                valueColor = Color(0xFF0A8F63),
+                            )
+                        } else {
+                            DetailRow("Connection State", "Connected (BLE GATT)")
+                            DetailRow(
+                                "IMU Health",
+                                when {
+                                    status == null || !diag.initialStatusValidated -> "Validating..."
+                                    status.imuOk && !status.calMotionErr -> "Healthy"
+                                    else -> "Sensor Fault"
+                                },
+                                valueColor = if (status?.imuOk == true && !status.calMotionErr) Color(0xFF0A8F63) else Color(0xFFD97706),
+                            )
+                            DetailRow(
+                                "Sensor Stream",
+                                when (diag.streamState) {
+                                    ImuStreamState.STREAMING -> when {
+                                        diag.androidObservedSampleRateHz > 0.5 ->
+                                            "Streaming (${String.format(java.util.Locale.US, "%.1f", diag.androidObservedSampleRateHz)} Hz)"
+                                        diag.latestImuSample != null -> "Active (Nominal 100 Hz)"
+                                        else -> "Waiting for samples"
+                                    }
+                                    ImuStreamState.CALIBRATING -> "Calibrating"
+                                    ImuStreamState.FAULT -> "Fault"
+                                    else -> "Idle / Waiting"
+                                },
+                            )
+                            DetailRow(
+                                "Firmware Gyro Cal",
+                                if (diag.calibrationPhase == CalibrationPhase.CALIBRATED && status?.rawMode == false) {
+                                    "Calibrated (RAW0)"
+                                } else {
+                                    "Calibration Required"
+                                },
+                                valueColor = if (diag.calibrationPhase == CalibrationPhase.CALIBRATED && status?.rawMode == false) {
+                                    Color(0xFF0A8F63)
+                                } else {
+                                    Color(0xFFD97706)
+                                },
+                            )
+                            DetailRow(
+                                "Auto-Tracking",
+                                "Bicep Curl & Back Squat (requires exercise cal)",
+                            )
                         }
-                        DetailRow(
-                            "Tracking Demo",
-                            "Auto Reps & Classification Ready",
-                            valueColor = Color(0xFF0A8F63),
-                        )
                     }
 
                     PulsePrimaryButton(

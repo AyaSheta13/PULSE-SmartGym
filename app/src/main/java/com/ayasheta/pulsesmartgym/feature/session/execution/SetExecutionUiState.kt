@@ -1,5 +1,6 @@
 package com.ayasheta.pulsesmartgym.feature.session.execution
 
+import com.ayasheta.pulsesmartgym.core.data.motion.LiveMotionChartState
 import com.ayasheta.pulsesmartgym.core.designsystem.component.chips.PulseBluetoothChipStatus
 import com.ayasheta.pulsesmartgym.core.model.common.WeightLoad
 import com.ayasheta.pulsesmartgym.core.model.common.WeightUnit
@@ -11,6 +12,7 @@ import com.ayasheta.pulsesmartgym.core.model.session.SessionStatus
 enum class SetExecutionPhase {
     Ready,
     InProgress,
+    TrackingPaused,
     Saving,
     Completed,
     ConnectionLost,
@@ -74,15 +76,27 @@ sealed interface SetExecutionUiState {
         val showEndEarlyConfirmation: Boolean,
         val isEndingEarly: Boolean,
         val showSimulateButtons: Boolean,
+        val needsCalibrationForExerciseId: String? = null,
+        val liveMotionChartState: LiveMotionChartState = LiveMotionChartState(),
+        val isStartingPhysical: Boolean = false,
+        val isFinalizing: Boolean = false,
+        val trackingPausedReason: String? = null,
+        val unresolvedFinalizationLoss: Boolean = false,
     ) : SetExecutionUiState {
         val totalDisplayedReps: Int get() = fullReps + partialReps
         val isStarted: Boolean get() = phase != SetExecutionPhase.Ready
         val isSaving: Boolean get() = phase == SetExecutionPhase.Saving
+        val isBusyFinalizingOrSaving: Boolean get() = isFinalizing || isSaving
         val showConnectionLostModal: Boolean get() = phase == SetExecutionPhase.ConnectionLost
         val canAdjustRepsManually: Boolean
-            get() = phase == SetExecutionPhase.InProgress && (!isDeviceAssisted || isFallbackManual)
+            get() = !isBusyFinalizingOrSaving &&
+                (phase == SetExecutionPhase.InProgress || phase == SetExecutionPhase.TrackingPaused)
         val canAdjustWeight: Boolean
-            get() = phase == SetExecutionPhase.Ready || phase == SetExecutionPhase.InProgress || phase == SetExecutionPhase.RecoverableError
+            get() = !isBusyFinalizingOrSaving &&
+                (phase == SetExecutionPhase.Ready ||
+                    phase == SetExecutionPhase.InProgress ||
+                    phase == SetExecutionPhase.TrackingPaused ||
+                    phase == SetExecutionPhase.RecoverableError)
     }
 }
 

@@ -37,6 +37,10 @@ data class PerformedSet(
     val origin: MeasurementOrigin,
     val durationMs: Long? = null,
     val repRecords: List<RepMeasurement> = emptyList(),
+    val trackingWindowId: String? = null,
+    val profileId: String? = null,
+    val profileVersion: Int? = null,
+    val calibrationRevision: Long? = null,
 )
 
 data class SessionExercise(
@@ -84,6 +88,10 @@ data class RecordSetRequest(
     val durationMs: Long? = null,
     val repRecords: List<RepMeasurement> = emptyList(),
     val repCorrectionPolicy: RepCorrectionPolicy = RepCorrectionPolicy.PRESERVE_IF_COUNTS_MATCH,
+    val trackingWindowId: String? = null,
+    val profileId: String? = null,
+    val profileVersion: Int? = null,
+    val calibrationRevision: Long? = null,
 )
 
 data class SessionSetTarget(

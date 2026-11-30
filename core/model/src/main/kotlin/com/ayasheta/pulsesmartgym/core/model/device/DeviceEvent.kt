@@ -14,6 +14,12 @@ data class DeviceRepEvent(
     val linearRomCm: Double? = null,
     val peakAccelerationMetersPerSecondSquared: Double? = null,
     val origin: MeasurementOrigin,
+    val streamEpoch: Long = 0L,
+    val profileId: String? = null,
+    val profileVersion: Int? = null,
+    val calibrationRevision: Long? = null,
+    val recordedAtEpochMs: Long? = null,
+    val metricDefinition: String? = null,
 )
 
 sealed interface DeviceEvent {

@@ -1,107 +1,87 @@
 # PULSE Smart Gym — Hardware–Android Communication Contract
 
-**Status**: Android-side transport, decoder, validation, and persistence layers are implemented against a configurable `BleProtocolConfig` (`isProtocolConfirmed = false` by default). All UUIDs, command opcodes, and binary packet layouts below are **Proposed v1** until signed off with ESP32 firmware.
+**Active Target Profile:** `PULSE-IMU-01` v1 (Confirmed from `Pulse Algo/firmware/pulse_esp32_ble/pulse_esp32_ble.ino`)  
+**Physical Verification Status:** Confirmed in firmware source; **physical over-the-air verification pending (H0 Gate)**.  
+*(Note: The earlier P11/P12 Nordic-UART rep-summary `6e400001-...` contract was a pre-hardware placeholder and is superseded by the actual `PULSE-IMU-01` v1 raw IMU protocol below.)*
 
 ---
 
-## 1. Confirmed vs. Proposed Specifications
+## 1. Device, Advertising & GATT Characteristics
 
-| Item | Status | Current Value / Behavior |
-| --- | --- | --- |
-| Android Runtime Permissions | **Confirmed** | `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` (API 31+); `ACCESS_FINE_LOCATION` (API ≤ 30) |
-| BLE Transport Mode | **Confirmed** | GATT Client (`BluetoothDevice.TRANSPORT_LE`), `requestMtu(64)` with graceful fallback to `DEFAULT_ATT_MTU = 23` (20-byte payload), CCCD `00002902-0000-1000-8000-00805f9b34fb` |
-| Domain Measurement Units | **Confirmed** | Angular ROM (`deg`), Linear ROM (`cm`), Peak Accel (`m/s²`), Durations (`ms`), Battery (`%`) |
-| Unavailable Metric Sentinel | **Confirmed** | `0xFFFF` (uint16) decoded as `null` — never substituted with `0` |
-| Service & Characteristic UUIDs | **Proposed v1** | Nordic-UART-style custom UUIDs (configurable in `BleProtocolConfig`) |
-| Binary Packet Framing & CRC-8 | **Proposed v1** | Little-endian, 1-byte version (`0x01`), 1-byte type, trailing CRC-8 (`poly = 0x07`). Supports **20-byte MTU-safe** `0x01` / **19-byte** `0x02` frames (default ATT MTU=23) and 22-byte extended frames (when MTU ≥ 25). |
-| Sampling Rate (Continuous IMU) | **Proposed v1** | 50 Hz (`20 ms` interval) for raw sample diagnostics; per-rep summaries on rep completion |
-| Calibration & Tracking Commands | **Proposed v1** | Optional write characteristic (`0x10` Start Window, `0x11` Stop Window, `0x12` Zero/Calibrate) |
-
----
-
-## 2. BLE Service & Characteristic UUIDs (Proposed v1)
-
-| Role | Proposed UUID | Properties | Notes |
-| --- | --- | --- | --- |
-| Primary Telemetry Service | `6e400001-b5a3-f393-e0a9-e50e24dcca9e` | Primary Service | Advertised by ESP32 (`PULSE-*` name prefix) |
-| Telemetry Notify Characteristic | `6e400003-b5a3-f393-e0a9-e50e24dcca9e` | `NOTIFY` | Streams `0x01`, `0x02`, `0x03` packets |
-| Command Write Characteristic | `6e400002-b5a3-f393-e0a9-e50e24dcca9e` | `WRITE` | Optional start/stop/calibrate commands |
-| Battery Service Characteristic | `00002a19-0000-1000-8000-00805f9b34fb` | `READ` / `NOTIFY` | Standard BLE Battery Level (`0–100%`) |
+| Property | Confirmed Firmware Source Value |
+| --- | --- |
+| **Advertised Name** | `PULSE-IMU-01` |
+| **Primary Service UUID** | `9a500001-b5a3-f393-e0a9-e50e24dcca9e` |
+| **IMU Data Characteristic** | `9a500002-b5a3-f393-e0a9-e50e24dcca9e` (`READ`, `NOTIFY`, CCCD `0x2902`) |
+| **Control & Status Characteristic** | `9a500003-b5a3-f393-e0a9-e50e24dcca9e` (`READ`, `WRITE`, `NOTIFY`, CCCD `0x2902`) |
+| **Target Sampling Rate** | `100 Hz` (`10,000 us` period via `esp_timer_get_time()`) |
+| **Requested MTU** | `247` bytes (graceful fallback down to `23` bytes) |
+| **Byte Order** | Little-Endian (LE) |
+| **Integrity Check** | BLE Link-Layer CRC only (**no application-level CRC-8**) |
 
 ---
 
-## 3. Binary Packet Structure & Encoding (Proposed v1)
+## 2. IMU Data Stream Framing (`9a500002-...`)
 
-All multi-byte integers are **little-endian**. Every packet ends with a **1-byte CRC-8** (`poly = 0x07`, `init = 0x00`) over bytes `0 .. length - 2`.
+### 2.1 Header (8 bytes, `ImuPacketHeader`)
+- `0` (`uint8`): `flags` — bits `2..0`: version (`1`); bit `3` (`0x08`): `GYRO_CAL_APPLIED`; bit `4` (`0x10`): `IMU_ERROR`; bit `5` (`0x20`): `SATURATED`; bit `6` (`0x40`): `CALIBRATING`; bit `7` (`0x80`): `IS_BATCH`
+- `1` (`uint8`): `sample_count` (`1` single mode, `2..5` batch mode)
+- `2..3` (`uint16` LE): `seq` (`0..65535` wrap)
+- `4..7` (`uint32` LE): `t0_us` (low 32 bits of `esp_timer_get_time()`, wraps every ~71.58 min)
 
-### 3.1 Packet Type `0x01` — Repetition Summary Telemetry (22 bytes)
+### 2.2 Payloads (Authoritative `pulse_esp32_ble.ino`)
+Valid IMU packet lengths are **exactly**:
+- **Single-Sample (`IS_BATCH = 0`, 1 sample)**: **20 bytes** (`8B header` + `ax, ay, az, gx, gy, gz` `6 × int16 LE` = `12B`).
+- **Batched (`IS_BATCH = 1`, 2–5 samples)**: `8B header` + `sample_count × (dt_us: uint16 LE + 6 × int16 LE)` (`14B/sample`):
+  - **2 samples**: **36 bytes**
+  - **3 samples**: **50 bytes**
+  - **4 samples**: **64 bytes**
+  - **5 samples**: **78 bytes**
+- Arbitrary lengths between 20 and 78 bytes (or trailing bytes) are **invalid** and must be rejected.
+- *`computeTargetBatchSize()` MTU mapping*:
+  - MTU `23–38` → `1` sample (`20` bytes)
+  - MTU `39–52` → `2` samples (`36` bytes)
+  - MTU `53–66` → `3` samples (`50` bytes)
+  - MTU `67–80` → `4` samples (`64` bytes)
+  - MTU `81+` → `5` samples (`78` bytes)
+  - The Android decoder supports all 5 valid packet lengths regardless of requested MTU.
 
-| Offset | Size | Field | Type / Scale | Notes |
-| --- | --- | --- | --- | --- |
-| 0 | 1 | `protocolVersion` | `uint8` | Must be `0x01` |
-| 1 | 1 | `packetType` | `uint8` | `0x01` |
-| 2 | 4 | `sequenceNumber` | `uint32` LE | Monotonic per connection |
-| 6 | 1 | `flags` | `uint8` bitmask | Bit 0: `0 = FULL`, `1 = PARTIAL` |
-| 7 | 2 | `totalDurationMs` | `uint16` LE (`ms`) | `0xFFFF` = unavailable |
-| 9 | 2 | `concentricDurationMs` | `uint16` LE (`ms`) | `0xFFFF` = unavailable |
-| 11 | 2 | `eccentricDurationMs` | `uint16` LE (`ms`) | `0xFFFF` = unavailable |
-| 13 | 2 | `angularRomX10` | `uint16` LE (`deg * 10`) | e.g., `964` = `96.4°`; `0xFFFF` = unavailable |
-| 15 | 2 | `linearRomX10` | `uint16` LE (`cm * 10`) | e.g., `442` = `44.2 cm`; `0xFFFF` = unavailable |
-| 17 | 2 | `peakAccelX100` | `uint16` LE (`m/s² * 100`) | e.g., `345` = `3.45 m/s²`; `0xFFFF` = unavailable |
-| 19 | 2 | `reserved` | `uint16` | `0x0000` |
-| 21 | 1 | `crc8` | `uint8` | CRC-8 (`0x07`) over bytes `0..20` |
-
-### 3.2 Packet Type `0x02` — Continuous IMU + Distance Sample (22 bytes, Proposed 50 Hz)
-
-| Offset | Size | Field | Type / Scale | Notes |
-| --- | --- | --- | --- | --- |
-| 0 | 1 | `protocolVersion` | `uint8` | `0x01` |
-| 1 | 1 | `packetType` | `uint8` | `0x02` |
-| 2 | 4 | `sequenceNumber` | `uint32` LE | Monotonic |
-| 6 | 2 | `timestampOffsetMs` | `uint16` LE (`ms`) | Relative to set start |
-| 8 | 2 | `accelX_mg` | `int16` LE (`mg`) | Converted to `m/s²` on Android |
-| 10 | 2 | `accelY_mg` | `int16` LE (`mg`) | Converted to `m/s²` on Android |
-| 12 | 2 | `accelZ_mg` | `int16` LE (`mg`) | Converted to `m/s²` on Android |
-| 14 | 2 | `gyroZ_dpsX10` | `int16` LE (`deg/s * 10`) | Angular velocity |
-| 16 | 2 | `distanceMm` | `uint16` LE (`mm`) | Converted to `cm`; `0xFFFF` = unavailable |
-| 18 | 3 | `reserved` | `uint8[3]` | `0x00` |
-| 21 | 1 | `crc8` | `uint8` | CRC-8 over bytes `0..20` |
-
-### 3.3 Packet Type `0x03` — Battery Status (8 bytes)
-
-| Offset | Size | Field | Type / Scale |
-| --- | --- | --- | --- |
-| 0 | 1 | `protocolVersion` | `uint8` (`0x01`) |
-| 1 | 1 | `packetType` | `uint8` (`0x03`) |
-| 2 | 4 | `sequenceNumber` | `uint32` LE |
-| 6 | 1 | `batteryPercent` | `uint8` (`0..100`) |
-| 7 | 1 | `crc8` | `uint8` |
+### 2.3 Physical Unit Conversions
+- **Accel (`m/s²`)**: `raw * 9.80665 / 16384.0` (`±2g`)
+- **Gyro (`°/s`)**: `raw / 131.0` (`±250 °/s`). **Do not subtract gyro bias on Android if `flags & 0x08` is set.**
 
 ---
 
-## 4. Firmware vs. Android Responsibility Split
+## 3. Control & Status (`9a500003-...`)
 
-To prevent duplicated or conflicting calculations:
-- **ESP32 Firmware Owns**:
-  - High-rate IMU + distance sensor polling, hardware filtering, zeroing/calibration offsets, rep segmentation (concentric/eccentric phase detection), and emitting `0x01` Rep Summary packets (plus optional `0x02` raw samples).
-- **Android Application Owns**:
-  - BLE scanning, permissions, GATT lifecycle, CRC-8 + bounds validation (`BlePacketDecoder`), sequence-number deduplication & gap detection, exercise capability gating (`ExerciseTrackingCatalog.resolveEffectiveCapabilities`), `DeviceEventNormalizer` session/set/generation guards, UI state & waveform rendering, Room persistence, and historical analytics (`WorkoutPerformanceAnalytics`).
+### 3.1 Status Packet (20 bytes, LE)
+`status_flags: uint8`, `who_am_i: uint8`, `i2c_error_count: uint16`, `dropped_packets: uint16`, `gyro_bias_x/y/z_cdps: 3 × int16` (`0.01 °/s`), `actual_rate_chz: uint16` (`0.01 Hz`), `negotiated_mtu: uint16`, `uptime_ms: uint32`.
+
+Status flag bits (`status_flags`):
+- Bit 0 (`0x01`): `IMU_OK`
+- Bit 1 (`0x02`): `GYRO_CAL`
+- Bit 2 (`0x04`): `CALIBRATING`
+- Bit 3 (`0x08`): `CAL_MOTION_ERR`
+- Bit 4 (`0x10`): `STREAMING`
+- Bit 5 (`0x20`): `RAW_MODE`
+- Bit 6 (`0x40`): `NON_STD_WHOAMI`
+- Bit 7 (`0x80`): `SAT_SEEN`
+
+> **Important Calibration Semantics:** An existing `GYRO_CAL` (`0x02`) bit can remain set from an earlier calibration when a new `CAL` command begins (`CALIBRATING`) or is rejected (`CAL_MOTION_ERR`). Android must **not** mistake a pre-existing `GYRO_CAL` flag for successful completion of the latest `CAL` command.
+
+### 3.2 Commands (`WRITE`, 1-byte hex or ASCII)
+`0x01`/`CAL` (1.5s gyro cal), `0x02`/`RST` (reset counters & seq), `0x03`/`RAW1` (raw gyro), `0x04`/`RAW0` (bias-compensated gyro, default), `0x05`/`START` (resume stream), `0x06`/`STOP` (pause stream).
 
 ---
 
-## 5. Sensor Expectations
-
-- **IMU (Accelerometer + Gyroscope)**: Expected to provide gravity-compensated peak acceleration (`m/s²`) and angular range of motion (`deg`) for angular/compound/isolation exercises.
-- **Distance Sensor (ToF / Linear Encoder)**: Expected to provide linear displacement (`cm`) for linear/cable/bar-path exercises. If absent or uncalibrated for an exercise, firmware sends `0xFFFF` and Android gates it out cleanly.
+## 4. ESP32 vs. Android Responsibility Split
+- **ESP32**: 100 Hz MPU6050 acquisition, stationary 1.5s gyro bias calibration, BLE GATT transport, and health/status reporting.
+- **Android**: Packet decoding, wrap-aware seq/timestamp tracking, Butterworth LPF, adaptive complementary fusion, exercise-specific rep FSM, ROM/tempo calculations, Live Performance chart, Room persistence, and analytics.
+- **Not Supported by Current Firmware**: Battery level telemetry and distance/ToF sensor telemetry.
 
 ---
 
-## 6. Example Valid & Invalid Packets
-
-- **Valid Rep Telemetry (`0x01`, seq=1, FULL, 2150ms, conc=920ms, ecc=1230ms, ang=96.4°, lin=44.2cm, peakA=3.45m/s²)**:
-  `01 01 01 00 00 00 00 66 08 98 03 CE 04 C4 03 BA 01 59 01 00 00 <crc8>` (22 bytes)
-- **Valid Battery (`0x03`, seq=2, 87%)**:
-  `01 03 02 00 00 00 57 <crc8>` (8 bytes)
-- **Invalid — Bad CRC**: Any 22-byte `0x01` packet whose trailing byte does not equal `crc8(bytes[0..20])` → rejected as `DecodedBlePacket.Malformed`, increments `invalidPacketCount`.
-- **Invalid — Truncated**: `01 01 00 01 FF` (5 bytes) → rejected as `Packet too short` / `Invalid rep telemetry length`.
-- **Invalid — Battery > 100**: `0x03` with `batteryPercent = 120` → rejected as `Battery percent out of range`.
+## 5. H5 Coordinator Capability Augmentation
+- `RealBleDeviceDataSource` reports `BleProtocolFamily.PULSE_IMU_V1` with `automaticRepEvents = false` at the transport layer because raw BLE firmware does not emit rep-summary packets.
+- In `GENUINE` physical workout sessions with `PhysicalMeasurementCoordinator` attached, `SetExecutionViewModel.coordinatorAugmentedCapabilities()` enables Android-computed `automaticRepEvents`, `fullPartialClassification`, `angularRom`, `repDuration`, `concentricDuration`, `eccentricDuration`, and `peakAcceleration` for mapped physical profiles (`ex_bicep_curl`, `ex_back_squat`), while keeping `linearRom = false`, `velocity = false`, and `batteryTelemetry = false`.
+- **H8-A Readiness & Consumer Contract**: `PhysicalMeasurementCoordinator.startSetWindow` and `awaitReconnectAndStartWindow` register the authoritative `WorkoutConsumerBinding` prior to configuring the streaming pipeline, and `SetExecutionViewModel` observes `CalibrationRepository.observeCalibration` reactively while surfacing runtime sensor faults via `SetExecutionPhase.TrackingPaused` without misreporting BLE link loss.

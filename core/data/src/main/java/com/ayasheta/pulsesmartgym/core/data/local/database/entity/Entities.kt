@@ -229,6 +229,10 @@ data class PerformedSetEntity(
     val trackingMode: TrackingMode,
     val origin: MeasurementOrigin,
     val durationMs: Long?,
+    val trackingWindowId: String? = null,
+    val profileId: String? = null,
+    val profileVersion: Int? = null,
+    val calibrationRevision: Long? = null,
 )
 
 @Entity(
@@ -258,6 +262,15 @@ data class RepRecordEntity(
     val linearRomCm: Double?,
     val peakAccelerationMetersPerSecondSquared: Double? = null,
     val origin: MeasurementOrigin,
+    val eventId: String? = null,
+    val trackingWindowId: String? = null,
+    val connectionGeneration: Long? = null,
+    val streamEpoch: Long? = null,
+    val profileId: String? = null,
+    val profileVersion: Int? = null,
+    val calibrationRevision: Long? = null,
+    val recordedAtEpochMs: Long? = null,
+    val metricDefinition: String? = null,
 )
 
 @Entity(
