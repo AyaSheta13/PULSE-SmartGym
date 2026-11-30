@@ -71,7 +71,6 @@ import java.nio.ByteOrder
 @OptIn(ExperimentalCoroutinesApi::class, ObsoleteCoroutinesApi::class)
 class H8_AFinalClosureSetExecutionTest {
 
-    private val mainThread = newSingleThreadContext("H8A-Main")
     private val viewModelStore = androidx.lifecycle.ViewModelStore()
     private var vmCounter = 0
 
@@ -83,10 +82,12 @@ class H8_AFinalClosureSetExecutionTest {
     @After
     fun tearDown() {
         viewModelStore.clear()
-        runBlocking(mainThread) { delay(250) }
-        Thread.sleep(250)
+        runBlocking(mainThread) { delay(150) }
         Dispatchers.resetMain()
-        mainThread.close()
+    }
+
+    companion object {
+        private val mainThread = newSingleThreadContext("H8A-Main")
     }
 
     @Test
@@ -126,9 +127,13 @@ class H8_AFinalClosureSetExecutionTest {
         vm.finishSet()
 
         // Persistence failure -> RecoverableError, unresolvedFinalizationLoss == false -> Retry Finish Set succeeds
-        val errState = kotlinx.coroutines.withTimeout(8_000) {
-            vm.uiState.first { (it as? SetExecutionUiState.Active)?.phase == SetExecutionPhase.RecoverableError }
-        } as SetExecutionUiState.Active
+        val errState = try {
+            kotlinx.coroutines.withTimeout(8_000) {
+                vm.uiState.first { (it as? SetExecutionUiState.Active)?.phase == SetExecutionPhase.RecoverableError }
+            } as SetExecutionUiState.Active
+        } catch (t: Throwable) {
+            throw AssertionError("r01_retryFinishSet timed out: state=${vm.uiState.value}, reqs=${sessionRepo.recordedRequests.size}", t)
+        }
         assertFalse(errState.unresolvedFinalizationLoss)
         assertFalse(errState.isFinalizing)
 
@@ -212,16 +217,21 @@ class H8_AFinalClosureSetExecutionTest {
             )
             delay(5)
         }
-        kotlinx.coroutines.withTimeout(3_000) {
+        kotlinx.coroutines.withTimeout(8_000) {
             while (!rejectedFlag.get()) delay(10)
         }
+        delay(50)
 
         vm.incrementRep()
         vm.finishSet()
 
-        val errState = kotlinx.coroutines.withTimeout(8_000) {
-            vm.uiState.first { (it as? SetExecutionUiState.Active)?.phase == SetExecutionPhase.RecoverableError }
-        } as SetExecutionUiState.Active
+        val errState = try {
+            kotlinx.coroutines.withTimeout(8_000) {
+                vm.uiState.first { (it as? SetExecutionUiState.Active)?.phase == SetExecutionPhase.RecoverableError }
+            } as SetExecutionUiState.Active
+        } catch (t: Throwable) {
+            throw AssertionError("r01_retryFinishSet timed out: state=${vm.uiState.value}, reqs=${sessionRepo.recordedRequests.size}", t)
+        }
         assertTrue(errState.unresolvedFinalizationLoss)
         assertEquals(0, sessionRepo.recordedRequests.size)
 

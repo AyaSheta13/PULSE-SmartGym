@@ -975,7 +975,7 @@ fun rememberPulseEntryProvider(
                     navigator.selectTab(PulseTab.WORKOUTS)
                 }
             },
-            showDeveloperDiagnostics = dataContainer.isDeveloperModeAvailable,
+            showDeveloperDiagnostics = false,
             onOpenDeveloperDiagnostics = { navigator.navigate(HardwareDiagnostics) },
             onOpenCalibrationWorkflow = { navigator.navigate(CalibrationWorkflow()) },
         )
@@ -998,6 +998,10 @@ fun rememberPulseEntryProvider(
             onBackClick = { navigator.navigateBack() },
             onContinueManualWorkout = {
                 navigator.navigateBack()
+            },
+            onStartWorkoutClick = {
+                navigator.navigateBack()
+                navigator.selectTab(PulseTab.WORKOUTS)
             },
         )
     }

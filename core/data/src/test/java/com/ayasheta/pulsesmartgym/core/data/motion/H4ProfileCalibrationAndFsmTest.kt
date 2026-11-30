@@ -120,8 +120,8 @@ class H4ProfileCalibrationAndFsmTest {
             ExerciseTrackingCatalog.physicalCapabilityState("ex_bicep_curl", hasValidCalibration = true),
         )
 
-        // Unsupported physical exercises remain manual even if calibrated
-        for (id in listOf("ex_db_shoulder_press", "ex_tricep_pushdown", "ex_leg_extension", "ex_smith_squat", "unknown_ex")) {
+        // Manual-only physical exercises remain manual even if calibrated
+        for (id in listOf("ex_tricep_pushdown", "ex_leg_extension", "ex_cable_row", "ex_calf_raise", "unknown_ex")) {
             val cfg = ExerciseTrackingCatalog.forExercise(id, TrackingCategory.LINEAR)
             val resolved = ExerciseTrackingCatalog.resolveEffectiveCapabilities(
                 fullDeviceCaps,
@@ -130,6 +130,19 @@ class H4ProfileCalibrationAndFsmTest {
                 hasCalibration = true,
             )
             assertFalse("$id must not auto-track on physical hardware", resolved.automaticRepEvents)
+        }
+
+        // Expanded family candidate exercises auto-track once calibrated
+        for (id in listOf("ex_db_shoulder_press", "ex_lateral_raise", "ex_romanian_deadlift", "ex_smith_squat")) {
+            val cfg = ExerciseTrackingCatalog.forExercise(id, TrackingCategory.ANGULAR)
+            assertFalse(
+                "$id requires calibration before auto-tracking",
+                ExerciseTrackingCatalog.resolveEffectiveCapabilities(fullDeviceCaps, cfg, ExecutionEnvironmentKind.GENUINE, hasCalibration = false).automaticRepEvents,
+            )
+            assertTrue(
+                "$id auto-tracks after calibration",
+                ExerciseTrackingCatalog.resolveEffectiveCapabilities(fullDeviceCaps, cfg, ExecutionEnvironmentKind.GENUINE, hasCalibration = true).automaticRepEvents,
+            )
         }
 
         // Demo simulator remains unaffected

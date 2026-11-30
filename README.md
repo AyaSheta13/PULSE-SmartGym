@@ -15,7 +15,7 @@
 
 **PULSE** is a modular Android smart-gym application designed to bridge traditional strength-training logging with ESP32-based IMU and distance-sensor telemetry. Athletes can plan workouts, execute sets manually or with compatible Bluetooth Low Energy (BLE) sensor telemetry, track repetition quality (full vs. partial), range of motion, tempo, and peak acceleration, and analyze training progress over time.
 
-> **Hardware Validation Notice (H8-A Final Closure Complete — Physical Validation Deferred):** All Android application features, Room v7 persistence with measurement provenance, `PBKDF2WithHmacSHA256` local auth, analytics, `PULSE-IMU-01` BLE GATT transport, 100 Hz packet decoding, streaming motion processing (`ex_bicep_curl` & `ex_back_squat`), guided calibration, reactive UI state & finalization recovery (`R01`–`R10`), and 274/274 automated checks are implemented and verified. **Physical ESP32 validation (H0-P / H2-P / H6) is deferred** until hardware-team handoff (`docs/HARDWARE_TEAM_HANDOFF.md`).
+> **Hardware Validation Notice (UX Cleanup & Scalable Exercise Expansion Complete — Physical Validation Deferred):** All Android application features, Room v7 persistence with measurement provenance, `PBKDF2WithHmacSHA256` local auth, analytics, `PULSE-IMU-01` BLE GATT transport, 100 Hz packet decoding, motion-family tracking architecture (2 ready + 10 candidate auto-tracked exercises, 6 manual-only), 6-step guided calibration, and clean production UX are implemented and verified. **Physical ESP32 validation (H0-P / H2-P / H6) is deferred** until hardware-team handoff (`docs/HARDWARE_TEAM_HANDOFF.md` & `docs/UX_CLEANUP_AND_EXERCISE_EXPANSION.md`).
 
 ---
 

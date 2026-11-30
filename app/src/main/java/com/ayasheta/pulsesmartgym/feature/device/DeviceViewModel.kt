@@ -138,6 +138,11 @@ class DeviceViewModel(
 
     fun startScan(simulateNoDevices: Boolean = false) {
         showTroubleshootingFlow.value = false
+        if (deviceRepository.activeProviderType.value == DeviceProviderType.REAL_BLE &&
+            bluetoothReadinessFlow.value != BluetoothReadinessState.READY
+        ) {
+            return
+        }
         if (deviceRepository.activeProviderType.value == DeviceProviderType.SIMULATED) {
             fakeDeviceDataSource?.setScenario(
                 if (simulateNoDevices) {

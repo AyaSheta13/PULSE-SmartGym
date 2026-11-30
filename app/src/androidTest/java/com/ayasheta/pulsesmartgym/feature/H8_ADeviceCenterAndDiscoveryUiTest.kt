@@ -175,12 +175,14 @@ class H8_ADeviceCenterAndDiscoveryUiTest {
             }
         }
 
-        composeRule.onNodeWithText("IMU healthy").assertIsDisplayed()
-        composeRule.onNodeWithText("Streaming (Nominal 100 Hz)").assertIsDisplayed()
-        composeRule.onNodeWithText("Stationary Gyro Calibrated").assertIsDisplayed()
-        composeRule.onNodeWithText("Curl & Squat Auto-Tracking Supported").assertIsDisplayed()
+        composeRule.onNodeWithText("Healthy").assertIsDisplayed()
+        composeRule.onNodeWithText("Active").assertIsDisplayed()
+        composeRule.onNodeWithText("Calibrated").assertIsDisplayed()
+        composeRule.onNodeWithText("Ready").assertIsDisplayed()
         composeRule.onNodeWithTag("button_open_calibration_workflow").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodes(androidx.compose.ui.test.hasText("H2", substring = true)).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodes(androidx.compose.ui.test.hasText("BLE GATT", substring = true)).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodes(androidx.compose.ui.test.hasText("Developer", substring = true)).fetchSemanticsNodes().size)
         saveScreenshot("h8a_my_device_connected_healthy")
     }
 
@@ -248,9 +250,10 @@ class H8_ADeviceCenterAndDiscoveryUiTest {
         }
 
         composeRule.onNodeWithText("Connection Details (PULSE-IMU-01)").assertIsDisplayed()
-        composeRule.onNodeWithText("Connected (BLE GATT)").assertIsDisplayed()
+        composeRule.onNodeWithText("Connected").assertIsDisplayed()
         composeRule.onNodeWithText("Healthy").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodes(androidx.compose.ui.test.hasText("Simulated Link", substring = true)).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodes(androidx.compose.ui.test.hasText("BLE GATT", substring = true)).fetchSemanticsNodes().size)
         saveScreenshot("h8a_discovery_connected_ble")
     }
 

@@ -69,9 +69,11 @@ fun DeviceDiscoveryScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(uiState.activeProviderType) {
+    LaunchedEffect(uiState.activeProviderType, uiState.bluetoothReadiness) {
         val link = uiState.linkState
-        if (link.phase == DeviceConnectionState.DISCONNECTED && !link.hasSearched) {
+        val canScan = uiState.activeProviderType == DeviceProviderType.SIMULATED ||
+            uiState.bluetoothReadiness == BluetoothReadinessState.READY
+        if (canScan && link.phase == DeviceConnectionState.DISCONNECTED && !link.hasSearched) {
             viewModel.startScan()
         }
     }
@@ -357,9 +359,9 @@ fun DeviceDiscoveryScreenContent(
                         )
                         BasicText(
                             text = if (uiState.activeProviderType == DeviceProviderType.SIMULATED) {
-                                "Select a device to test simulated BLE connection. PULSE-001 and PULSE-002 demonstrate prototype pairing."
+                                "Select a demo device to preview sensor pairing."
                             } else {
-                                "Select your nearby PULSE-IMU-01 sensor pod to establish a Bluetooth Low Energy GATT connection."
+                                "Tap Connect on your PULSE sensor to pair it for automatic rep tracking."
                             },
                             style = PulseTheme.typography.contentPrimary.copy(
                                 fontSize = 13.sp,
@@ -468,9 +470,9 @@ fun DeviceDiscoveryScreenContent(
                     )
                     BasicText(
                         text = if (isSimulated) {
-                            "Simulated BLE Pairing • Tap Cancel anytime"
+                            "Demo Pairing • Tap Cancel anytime"
                         } else {
-                            "BLE GATT Connection • Tap Cancel anytime"
+                            "Connecting to your sensor..."
                         },
                         style = PulseTheme.typography.contentPrimary.copy(
                             fontSize = 14.sp,
@@ -481,9 +483,9 @@ fun DeviceDiscoveryScreenContent(
                         title = null,
                         stages = uiState.linkState.diagnosticStages,
                         footerNote = if (isSimulated) {
-                            "* Simulated prototype connection sequence"
+                            "Simulated demo connection"
                         } else {
-                            "Live BLE GATT discovery, MTU 247, and CCCD subscription"
+                            "Setting up wireless sensor connection..."
                         },
                         errorLine = null,
                     )
@@ -529,8 +531,10 @@ fun DeviceDiscoveryScreenContent(
                             ),
                         )
                     }
+                    val isTimeout = link.failureReason?.contains("timed out", ignoreCase = true) == true ||
+                        link.failureCode?.contains("TIMEOUT", ignoreCase = true) == true
                     BasicText(
-                        text = "Connection Failed",
+                        text = if (isTimeout) "Connection Timed Out" else "Could Not Connect",
                         style = PulseTheme.typography.sectionTitle.copy(
                             fontSize = 22.sp,
                             fontWeight = FontWeight.Bold,
@@ -540,10 +544,9 @@ fun DeviceDiscoveryScreenContent(
                     BasicText(
                         text = buildAnnotatedString {
                             if (isSimulated) {
-                                append("Simulated handshake timed out with ")
+                                append("Demo connection timed out with ")
                             } else {
-                                append(link.failureReason ?: "Could not complete BLE connection with ")
-                                if (link.failureReason == null) append("")
+                                append(link.failureReason ?: "Could not complete connection with ")
                             }
                             if (isSimulated || link.failureReason == null) {
                                 withStyle(SpanStyle(color = WorkoutPalette.PrimaryCoral, fontWeight = FontWeight.SemiBold)) {
@@ -558,7 +561,7 @@ fun DeviceDiscoveryScreenContent(
                         ),
                     )
                     BasicText(
-                        text = "Ensure the sensor is nearby, turned on, and not connected to another phone.",
+                        text = "Make sure the sensor is turned on, nearby, and not connected to another phone.",
                         style = PulseTheme.typography.contentPrimary.copy(
                             fontSize = 13.sp,
                             lineHeight = 18.sp,
@@ -567,18 +570,14 @@ fun DeviceDiscoveryScreenContent(
                         ),
                     )
                     DiagnosticsCard(
-                        title = "Connection Diagnostics",
+                        title = "Connection Steps",
                         stages = link.diagnosticStages,
                         footerNote = if (isSimulated) {
-                            "* Simulated failure scenario for prototype demonstration"
+                            "Demo timeout preview"
                         } else {
-                            "Check Bluetooth settings, Nearby Devices permission, and pod power."
+                            "Check Bluetooth, permissions, and sensor battery."
                         },
-                        errorLine = when {
-                            isSimulated -> "Error: ${link.failureCode ?: "SIM_TIMEOUT_0x18"}"
-                            link.failureCode != null -> "Error: ${link.failureCode}"
-                            else -> link.failureReason
-                        },
+                        errorLine = link.failureReason,
                     )
                     PulsePrimaryButton(
                         caption = "Retry Connection",
@@ -737,36 +736,36 @@ fun DeviceDiscoveryScreenContent(
                                 valueColor = Color(0xFF0A8F63),
                             )
                         } else {
-                            DetailRow("Connection State", "Connected (BLE GATT)")
+                            DetailRow("Connection", "Connected")
                             DetailRow(
-                                "IMU Health",
+                                "Sensor Health",
                                 when {
-                                    status == null || !diag.initialStatusValidated -> "Validating..."
+                                    status == null || !diag.initialStatusValidated -> "Checking sensor..."
                                     status.imuOk && !status.calMotionErr -> "Healthy"
-                                    else -> "Sensor Fault"
+                                    else -> "Sensor check failed"
                                 },
                                 valueColor = if (status?.imuOk == true && !status.calMotionErr) Color(0xFF0A8F63) else Color(0xFFD97706),
                             )
                             DetailRow(
-                                "Sensor Stream",
+                                "Data Stream",
                                 when (diag.streamState) {
                                     ImuStreamState.STREAMING -> when {
                                         diag.androidObservedSampleRateHz > 0.5 ->
-                                            "Streaming (${String.format(java.util.Locale.US, "%.1f", diag.androidObservedSampleRateHz)} Hz)"
-                                        diag.latestImuSample != null -> "Active (Nominal 100 Hz)"
-                                        else -> "Waiting for samples"
+                                            "Active (${String.format(java.util.Locale.US, "%.0f", diag.androidObservedSampleRateHz)} Hz)"
+                                        diag.latestImuSample != null -> "Active"
+                                        else -> "Waiting for data"
                                     }
                                     ImuStreamState.CALIBRATING -> "Calibrating"
-                                    ImuStreamState.FAULT -> "Fault"
-                                    else -> "Idle / Waiting"
+                                    ImuStreamState.FAULT -> "Stream issue"
+                                    else -> "Waiting"
                                 },
                             )
                             DetailRow(
-                                "Firmware Gyro Cal",
+                                "Calibration",
                                 if (diag.calibrationPhase == CalibrationPhase.CALIBRATED && status?.rawMode == false) {
-                                    "Calibrated (RAW0)"
+                                    "Calibrated"
                                 } else {
-                                    "Calibration Required"
+                                    "Calibration needed"
                                 },
                                 valueColor = if (diag.calibrationPhase == CalibrationPhase.CALIBRATED && status?.rawMode == false) {
                                     Color(0xFF0A8F63)
@@ -776,7 +775,7 @@ fun DeviceDiscoveryScreenContent(
                             )
                             DetailRow(
                                 "Auto-Tracking",
-                                "Bicep Curl & Back Squat (requires exercise cal)",
+                                "Supported exercises ready after setup",
                             )
                         }
                     }
@@ -812,26 +811,26 @@ fun DeviceDiscoveryScreenContent(
                     val (titleTxt, msgTxt, btnTxt, act) = when (uiState.bluetoothReadiness) {
                         BluetoothReadinessState.BLUETOOTH_DISABLED -> Quad(
                             "Bluetooth Is Turned Off",
-                            "Enable Android Bluetooth to scan for physical devices, or switch to Device Simulation.",
+                            "Turn on Bluetooth to scan for and connect your PULSE sensor.",
                             "Enable Bluetooth",
                             onEnableBluetoothClick,
                         )
                         BluetoothReadinessState.HARDWARE_UNAVAILABLE -> Quad(
-                            "BLE Hardware Unavailable",
-                            "This device does not report Bluetooth Low Energy support. You can still use Device Simulation or manual workouts.",
-                            "Switch to Device Simulation",
-                            onSwitchToSimulatorClick,
+                            "Bluetooth Unavailable",
+                            "This device does not support Bluetooth Low Energy. You can continue logging workouts manually.",
+                            "Continue Without Device",
+                            onContinueWithoutDevice,
                         )
                         BluetoothReadinessState.PERMISSION_PERMANENTLY_DENIED -> Quad(
                             "Bluetooth Permission Required",
-                            "Bluetooth permission was permanently denied. Enable it in system settings or use Device Simulation.",
-                            "Switch to Device Simulation",
-                            onSwitchToSimulatorClick,
+                            "Nearby Devices permission is turned off in Android settings. Allow it to find your PULSE sensor.",
+                            "Grant Permission",
+                            onRequestPermissionsClick,
                         )
                         else -> Quad(
-                            "Bluetooth Permission Required",
-                            "Grant nearby device permission to scan for physical PULSE pods, or use Device Simulation.",
-                            "Grant Bluetooth Permission",
+                            "Allow Bluetooth Access",
+                            "PULSE needs Nearby Devices permission to find and connect your workout sensor.",
+                            "Allow Bluetooth Access",
                             onRequestPermissionsClick,
                         )
                     }
@@ -1116,7 +1115,7 @@ private fun DetailRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicText(
@@ -1125,6 +1124,7 @@ private fun DetailRow(
                 fontSize = 13.sp,
                 color = Color(0xFF7A7570),
             ),
+            modifier = Modifier.weight(0.42f),
         )
         BasicText(
             text = value,
@@ -1132,7 +1132,9 @@ private fun DetailRow(
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = valueColor,
+                textAlign = TextAlign.End,
             ),
+            modifier = Modifier.weight(0.58f),
         )
     }
 }

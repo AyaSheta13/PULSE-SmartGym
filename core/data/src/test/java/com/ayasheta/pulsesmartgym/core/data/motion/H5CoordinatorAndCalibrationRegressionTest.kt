@@ -148,8 +148,8 @@ class H5CoordinatorAndCalibrationRegressionTest {
             ),
         )
 
-        // Unsupported exercise must remain UnsupportedExercise even when calibrated
-        val unsupported = coordinator.resolveReadiness("owner-1", "ex_db_shoulder_press")
+        // Manual-only exercise must remain UnsupportedExercise even when calibrated
+        val unsupported = coordinator.resolveReadiness("owner-1", "ex_leg_extension")
         assertTrue(unsupported is PhysicalReadinessResult.UnsupportedExercise)
 
         // F13: Connected & streaming status without any delivered IMU sample -> DeviceNotReady
