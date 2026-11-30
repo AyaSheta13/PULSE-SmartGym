@@ -1,5 +1,6 @@
 package com.ayasheta.pulsesmartgym.feature.session.execution
 
+import com.ayasheta.pulsesmartgym.core.data.motion.LiveMotionChartState
 import com.ayasheta.pulsesmartgym.core.designsystem.component.chips.PulseBluetoothChipStatus
 import com.ayasheta.pulsesmartgym.core.model.common.WeightLoad
 import com.ayasheta.pulsesmartgym.core.model.common.WeightUnit
@@ -74,6 +75,8 @@ sealed interface SetExecutionUiState {
         val showEndEarlyConfirmation: Boolean,
         val isEndingEarly: Boolean,
         val showSimulateButtons: Boolean,
+        val needsCalibrationForExerciseId: String? = null,
+        val liveMotionChartState: LiveMotionChartState = LiveMotionChartState(),
     ) : SetExecutionUiState {
         val totalDisplayedReps: Int get() = fullReps + partialReps
         val isStarted: Boolean get() = phase != SetExecutionPhase.Ready

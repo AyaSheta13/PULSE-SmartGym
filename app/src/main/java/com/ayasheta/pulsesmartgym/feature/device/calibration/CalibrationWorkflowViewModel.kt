@@ -1,8 +1,9 @@
 package com.ayasheta.pulsesmartgym.feature.device.calibration
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.ayasheta.pulsesmartgym.core.data.motion.CalibrationQualityValidator
 import com.ayasheta.pulsesmartgym.core.model.device.CalibrationPhase
-import com.ayasheta.pulsesmartgym.core.model.device.CommandExecutionState
 import com.ayasheta.pulsesmartgym.core.model.device.CommandStatusSnapshot
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceConnectionState
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceOperationResult
@@ -19,20 +20,23 @@ import com.ayasheta.pulsesmartgym.core.model.motion.MountingOrientation
 import com.ayasheta.pulsesmartgym.core.model.motion.PhysicalImuExerciseCatalog
 import com.ayasheta.pulsesmartgym.core.model.motion.PhysicalImuExerciseEntry
 import com.ayasheta.pulsesmartgym.core.model.motion.ScopedCalibrationRecord
+import com.ayasheta.pulsesmartgym.core.model.motion.SensorPlacement
 import com.ayasheta.pulsesmartgym.core.model.motion.StationaryBaselineResult
 import com.ayasheta.pulsesmartgym.core.model.profile.AuthState
 import com.ayasheta.pulsesmartgym.core.model.repository.AuthRepository
 import com.ayasheta.pulsesmartgym.core.model.repository.CalibrationRepository
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class CalibrationWorkflowUiState(
     val stage: CalibrationWorkflowStage = CalibrationWorkflowStage.DEVICE_READINESS,
@@ -63,19 +67,40 @@ class CalibrationWorkflowViewModel(
     private val deviceRepository: DeviceRepository,
     private val calibrationRepository: CalibrationRepository,
     private val authRepository: AuthRepository,
+    initialExerciseId: String? = null,
     private val qualityConfig: CalibrationQualityConfig = CalibrationQualityConfig(),
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-) {
+    private val noDataTimeoutMs: Long = 3_000L,
+    private val maxCaptureTimeoutMs: Long = 15_000L,
+) : ViewModel() {
+
+    private data class FrozenCaptureContext(
+        val ownerId: String,
+        val deviceId: String,
+        val firmwareSignature: String,
+        val connectionGeneration: Long,
+        val exerciseId: String,
+        val profileId: String,
+        val profileVersion: Int,
+        val placement: SensorPlacement,
+        val mountingOrientation: MountingOrientation,
+    )
+
+    private val resolvedInitialExercise = initialExerciseId
+        ?.takeIf { PhysicalImuExerciseCatalog.findProfile(it) != null }
+        ?: "ex_bicep_curl"
+
     private val _uiState = MutableStateFlow(
-        CalibrationWorkflowUiState(targetSamples = qualityConfig.productionCaptureSamples),
+        CalibrationWorkflowUiState(
+            selectedExerciseId = resolvedInitialExercise,
+            targetSamples = qualityConfig.productionCaptureSamples,
+        ),
     )
     val uiState: StateFlow<CalibrationWorkflowUiState> = _uiState.asStateFlow()
 
     private var captureJob: Job? = null
-    private var revisionCounter = 1L
 
     init {
-        scope.launch {
+        viewModelScope.launch {
             deviceRepository.linkState.collect { link ->
                 val status = deviceRepository.deviceStatus.value
                 val diag = deviceRepository.diagnostics.value
@@ -85,39 +110,53 @@ class CalibrationWorkflowViewModel(
                 val imuOk = status?.imuOk == true
                 val streamFresh = diag.streamState == ImuStreamState.STREAMING
 
+                if (!physicalConnected || !imuOk) {
+                    captureJob?.cancel()
+                }
+
                 _uiState.update { cur ->
                     val disconnectError = if (!physicalConnected && cur.stage != CalibrationWorkflowStage.DEVICE_READINESS) {
                         "BLE connection lost during ${cur.stage.label}. Reconnect to continue."
                     } else {
                         cur.readinessError
                     }
-                    if (!physicalConnected && cur.isCapturingBaseline) {
-                        captureJob?.cancel()
-                    }
+                    val stillReady = cur.isReadyForMeasurement &&
+                        physicalConnected &&
+                        statusOk &&
+                        imuOk &&
+                        diag.calibrationPhase == CalibrationPhase.CALIBRATED
                     cur.copy(
                         isPhysicalBleConnected = physicalConnected,
                         isStatusValidated = statusOk,
                         isImuHealthy = imuOk,
                         isStreamFresh = streamFresh,
                         readinessError = if (physicalConnected && statusOk && imuOk) null else disconnectError,
-                        isCapturingBaseline = if (!physicalConnected) false else cur.isCapturingBaseline,
+                        isCapturingBaseline = if (!physicalConnected || !imuOk) false else cur.isCapturingBaseline,
+                        isReadyForMeasurement = stillReady,
                     )
                 }
             }
         }
-        scope.launch {
+        viewModelScope.launch {
             deviceRepository.deviceStatus.collect { status ->
                 val diag = deviceRepository.diagnostics.value
+                val imuOk = status?.imuOk == true
                 _uiState.update { cur ->
+                    val stillReady = cur.isReadyForMeasurement &&
+                        cur.isPhysicalBleConnected &&
+                        status != null &&
+                        imuOk &&
+                        diag.calibrationPhase == CalibrationPhase.CALIBRATED
                     cur.copy(
                         isStatusValidated = status != null,
-                        isImuHealthy = status?.imuOk == true,
+                        isImuHealthy = imuOk,
                         isStreamFresh = diag.streamState == ImuStreamState.STREAMING,
+                        isReadyForMeasurement = stillReady,
                     )
                 }
             }
         }
-        scope.launch {
+        viewModelScope.launch {
             deviceRepository.diagnostics.collect { diag ->
                 val err = when (diag.calibrationPhase) {
                     CalibrationPhase.MOTION_REJECTED -> "Firmware rejected gyro calibration due to sensor motion. Keep the pod still and retry."
@@ -125,12 +164,18 @@ class CalibrationWorkflowViewModel(
                     CalibrationPhase.FAILED -> "Firmware gyro calibration failed. Check pod connection and retry."
                     else -> null
                 }
-                _uiState.update {
-                    it.copy(
-                        isStreamFresh = diag.streamState == ImuStreamState.STREAMING,
+                val streamFresh = diag.streamState == ImuStreamState.STREAMING
+                _uiState.update { cur ->
+                    val stillReady = cur.isReadyForMeasurement &&
+                        cur.isPhysicalBleConnected &&
+                        cur.isImuHealthy &&
+                        diag.calibrationPhase == CalibrationPhase.CALIBRATED
+                    cur.copy(
+                        isStreamFresh = streamFresh,
                         commandStatus = diag.lastCommandStatus,
                         firmwareCalibrationPhase = diag.calibrationPhase,
                         firmwareCalError = err,
+                        isReadyForMeasurement = stillReady,
                     )
                 }
             }
@@ -170,6 +215,7 @@ class CalibrationWorkflowViewModel(
             !state.isPhysicalBleConnected -> "Connect a physical PULSE-IMU-01 pod first (Demo simulator is excluded from physical calibration)."
             !state.isStatusValidated -> "Waiting for initial device status packet from PULSE-IMU-01."
             !state.isImuHealthy -> "IMU hardware fault reported. Check pod before calibrating."
+            !state.isStreamFresh -> "Waiting for fresh valid sensor stream (STREAMING) before calibration."
             entry?.profile == null -> "Selected exercise uses Manual mode and does not support automatic IMU tracking."
             else -> null
         }
@@ -195,8 +241,8 @@ class CalibrationWorkflowViewModel(
     }
 
     fun triggerFirmwareGyroCal() {
-        _uiState.update { it.copy(firmwareCalError = null) }
-        scope.launch {
+        _uiState.update { it.copy(firmwareCalError = null, isReadyForMeasurement = false) }
+        viewModelScope.launch {
             when (val res = deviceRepository.sendCommand(PulseImuCommand.CAL)) {
                 is DeviceOperationResult.Failure -> {
                     _uiState.update {
@@ -244,81 +290,176 @@ class CalibrationWorkflowViewModel(
             )
         }
 
-        captureJob = scope.launch {
+        captureJob = viewModelScope.launch {
+            val authState = authRepository.observeAuthState().first()
+            val ownerId = (authState as? AuthState.Authenticated)?.user?.id?.takeIf { it.isNotBlank() }
+            val linkSnapshot = deviceRepository.linkState.value
+            val deviceId = linkSnapshot.selectedDevice?.id?.takeIf { it.isNotBlank() }
+            val statusSnapshot = deviceRepository.deviceStatus.value
+
+            if (ownerId == null || deviceId == null || statusSnapshot == null || !statusSnapshot.imuOk) {
+                failCapture("Missing authenticated owner, connected device ID, or healthy IMU status.")
+                return@launch
+            }
+
+            val frozen = FrozenCaptureContext(
+                ownerId = ownerId,
+                deviceId = deviceId,
+                firmwareSignature = "PULSE_IMU_V1|whoAmI=${statusSnapshot.whoAmI}",
+                connectionGeneration = linkSnapshot.connectionGeneration,
+                exerciseId = entry.exerciseId,
+                profileId = profile.profileId,
+                profileVersion = profile.profileVersion,
+                placement = profile.placement,
+                mountingOrientation = orientation,
+            )
+
             val buffer = ArrayList<ImuSample>(target)
-            deviceRepository.measurementInputs.collect { input ->
-                when (input) {
-                    is ImuMeasurementInput.Discontinuity -> {
-                        if (buffer.isNotEmpty()) {
-                            val failReport = CalibrationQualityValidator.assessStationaryQuality(buffer, qualityConfig)
-                            _uiState.update {
-                                it.copy(
-                                    isCapturingBaseline = false,
-                                    qualityReport = failReport.copy(
-                                        isValid = false,
-                                        issues = failReport.issues + "Stream discontinuity during capture: ${input.event.reason}",
-                                    ),
-                                    stage = CalibrationWorkflowStage.CALIBRATION_RESULT,
-                                    isReadyForMeasurement = false,
-                                )
+            var failureReason: String? = null
+            val completed = withTimeoutOrNull(maxCaptureTimeoutMs) {
+                coroutineScope {
+                    var lastSampleAtMs = System.currentTimeMillis()
+                    val collectJob = launch {
+                        deviceRepository.measurementInputs
+                            .takeWhile { nextInput ->
+                                if (nextInput.connectionGeneration != frozen.connectionGeneration) {
+                                    failureReason = "Connection generation changed during baseline capture."
+                                    false
+                                } else {
+                                    when (nextInput) {
+                                        is ImuMeasurementInput.Discontinuity -> {
+                                            if (buffer.isNotEmpty()) {
+                                                failureReason = "Stream discontinuity during capture: ${nextInput.event.reason}"
+                                                false
+                                            } else {
+                                                true
+                                            }
+                                        }
+                                        is ImuMeasurementInput.Sample -> {
+                                            lastSampleAtMs = System.currentTimeMillis()
+                                            buffer.add(nextInput.sample)
+                                            _uiState.update { cur -> cur.copy(capturedSamples = buffer.size) }
+                                            buffer.size < target
+                                        }
+                                    }
+                                }
                             }
-                            captureJob?.cancel()
+                            .collect { }
+                    }
+                    val watchdogJob = launch {
+                        while (isActive && collectJob.isActive) {
+                            delay(200L)
+                            if (System.currentTimeMillis() - lastSampleAtMs >= noDataTimeoutMs && collectJob.isActive) {
+                                failureReason = "No sensor data received within ${noDataTimeoutMs / 1000}s."
+                                collectJob.cancel()
+                                return@launch
+                            }
                         }
                     }
-                    is ImuMeasurementInput.Sample -> {
-                        buffer.add(input.sample)
-                        _uiState.update { it.copy(capturedSamples = buffer.size) }
-                        if (buffer.size >= target) {
-                            val rev = revisionCounter++
-                            val result = CalibrationQualityValidator.computeStationaryBaseline(
-                                samples = buffer,
-                                placement = profile.placement,
-                                mountingOrientation = orientation,
-                                calibrationRevision = rev,
-                                config = qualityConfig,
-                            )
-                            var persisted: ScopedCalibrationRecord? = null
-                            if (result.isValid) {
-                                val authState = authRepository.observeAuthState().first()
-                                val ownerId = (authState as? AuthState.Authenticated)?.user?.id ?: "local_owner"
-                                val deviceId = deviceRepository.linkState.value.selectedDevice?.id ?: "unknown_device"
-                                val fwSig = "whoAmI=${deviceRepository.deviceStatus.value?.whoAmI ?: 0}"
-                                val record = ScopedCalibrationRecord(
-                                    ownerId = ownerId,
-                                    deviceId = deviceId,
-                                    firmwareSignature = fwSig,
-                                    exerciseId = entry.exerciseId,
-                                    profileId = profile.profileId,
-                                    profileVersion = profile.profileVersion,
-                                    placement = profile.placement,
-                                    mountingOrientation = orientation,
-                                    gyroBiasXDps = result.calibrationState.gyroBiasXDps,
-                                    gyroBiasYDps = result.calibrationState.gyroBiasYDps,
-                                    gyroBiasZDps = result.calibrationState.gyroBiasZDps,
-                                    referenceRollDeg = result.coordinateTransform.referenceRollDeg,
-                                    referencePitchDeg = result.coordinateTransform.referencePitchDeg,
-                                    confidence = result.report.confidence,
-                                    calibrationRevision = rev,
-                                    calibratedAtEpochMs = System.currentTimeMillis(),
-                                )
-                                calibrationRepository.saveValidCalibration(record)
-                                persisted = record
-                            }
-                            _uiState.update {
-                                it.copy(
-                                    isCapturingBaseline = false,
-                                    qualityReport = result.report,
-                                    baselineResult = result,
-                                    savedRecord = persisted,
-                                    isReadyForMeasurement = result.isValid,
-                                    stage = CalibrationWorkflowStage.CALIBRATION_RESULT,
-                                )
-                            }
-                            captureJob?.cancel()
-                        }
-                    }
+                    collectJob.join()
+                    watchdogJob.cancel()
+                }
+                failureReason == null && buffer.size >= target
+            }
+
+            if (failureReason != null) {
+                failCapture(failureReason!!, buffer)
+                return@launch
+            }
+            if (completed == null) {
+                failCapture("Baseline capture timed out after ${maxCaptureTimeoutMs / 1000}s.", buffer)
+                return@launch
+            }
+            if (!completed) return@launch
+
+            // Revalidate frozen context and live readiness immediately before saving
+            val liveAuth = (authRepository.observeAuthState().first() as? AuthState.Authenticated)?.user?.id
+            val liveLink = deviceRepository.linkState.value
+            val liveStatus = deviceRepository.deviceStatus.value
+            val liveDiag = deviceRepository.diagnostics.value
+            if (liveAuth != frozen.ownerId ||
+                liveLink.selectedDevice?.id != frozen.deviceId ||
+                liveLink.connectionGeneration != frozen.connectionGeneration ||
+                liveLink.phase != DeviceConnectionState.CONNECTED ||
+                liveStatus?.imuOk != true ||
+                liveDiag.calibrationPhase != CalibrationPhase.CALIBRATED
+            ) {
+                failCapture("Device, owner, or firmware calibration state changed before saving.", buffer)
+                return@launch
+            }
+
+            val rev = System.currentTimeMillis()
+            val result = CalibrationQualityValidator.computeStationaryBaseline(
+                samples = buffer,
+                placement = frozen.placement,
+                mountingOrientation = frozen.mountingOrientation,
+                calibrationRevision = rev,
+                config = qualityConfig,
+            )
+
+            var persisted: ScopedCalibrationRecord? = null
+            var persistenceError: String? = null
+            if (result.isValid) {
+                val record = ScopedCalibrationRecord(
+                    ownerId = frozen.ownerId,
+                    deviceId = frozen.deviceId,
+                    firmwareSignature = frozen.firmwareSignature,
+                    exerciseId = frozen.exerciseId,
+                    profileId = frozen.profileId,
+                    profileVersion = frozen.profileVersion,
+                    placement = frozen.placement,
+                    mountingOrientation = frozen.mountingOrientation,
+                    gyroBiasXDps = result.calibrationState.gyroBiasXDps,
+                    gyroBiasYDps = result.calibrationState.gyroBiasYDps,
+                    gyroBiasZDps = result.calibrationState.gyroBiasZDps,
+                    referenceRollDeg = result.coordinateTransform.referenceRollDeg,
+                    referencePitchDeg = result.coordinateTransform.referencePitchDeg,
+                    confidence = result.report.confidence,
+                    calibrationRevision = rev,
+                    calibratedAtEpochMs = rev,
+                )
+                try {
+                    calibrationRepository.saveValidCalibration(record)
+                    persisted = record
+                } catch (t: Throwable) {
+                    persistenceError = "Failed to persist calibration: ${t.message}"
                 }
             }
+
+            val finalValid = result.isValid && persisted != null && persistenceError == null
+            val finalReport = if (persistenceError != null) {
+                result.report.copy(isValid = false, issues = result.report.issues + persistenceError)
+            } else {
+                result.report
+            }
+
+            _uiState.update {
+                it.copy(
+                    isCapturingBaseline = false,
+                    qualityReport = finalReport,
+                    baselineResult = result,
+                    savedRecord = persisted,
+                    isReadyForMeasurement = finalValid,
+                    stage = CalibrationWorkflowStage.CALIBRATION_RESULT,
+                )
+            }
+        }
+    }
+
+    private fun failCapture(reason: String, buffer: List<ImuSample> = emptyList()) {
+        val report = CalibrationQualityValidator.assessStationaryQuality(buffer, qualityConfig)
+        _uiState.update {
+            it.copy(
+                isCapturingBaseline = false,
+                qualityReport = report.copy(
+                    isValid = false,
+                    issues = (report.issues + reason).distinct(),
+                ),
+                baselineResult = null,
+                savedRecord = null,
+                isReadyForMeasurement = false,
+                stage = CalibrationWorkflowStage.CALIBRATION_RESULT,
+            )
         }
     }
 
@@ -353,5 +494,10 @@ class CalibrationWorkflowViewModel(
             }
             cur.copy(stage = prev)
         }
+    }
+
+    override fun onCleared() {
+        captureJob?.cancel()
+        super.onCleared()
     }
 }

@@ -9,6 +9,8 @@ import com.ayasheta.pulsesmartgym.core.model.motion.MotionCalibrationState
 import com.ayasheta.pulsesmartgym.core.model.motion.MotionEngineSnapshot
 import com.ayasheta.pulsesmartgym.core.model.motion.MotionProcessingConfig
 import com.ayasheta.pulsesmartgym.core.model.motion.MotionProcessingEngine
+import com.ayasheta.pulsesmartgym.core.model.motion.RepetitionMeasurement
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,16 +23,18 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Serializes all [MotionProcessingEngine] lifecycle and sample-processing operations onto a single
- * off-main-thread execution context, preventing concurrent state mutations and stale window leaks.
+ * Single-owner, serialized motion-processing pipeline adapter.
  *
- * Does NOT persist workout repetitions to Room or bind to SetExecution during H3/H4 (deferred to H5).
+ * - Serializes all lifecycle & sample-processing mutations onto [engineDispatcher].
+ * - Uses a bounded [Channel] (capacity = 64) for workout-critical [PendingRepDelivery] events
+ *   with explicit single-consumer acknowledgement and window-boundary isolation.
+ * - Separates high-frequency diagnostic [events] from durable repetition deliveries.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PulseMotionPipelineAdapter(
@@ -39,8 +43,16 @@ class PulseMotionPipelineAdapter(
     parentScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val engineDispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1),
 ) {
+    data class PendingRepDelivery(
+        val eventId: String,
+        val windowId: String,
+        val measurement: RepetitionMeasurement,
+        val ack: CompletableDeferred<Boolean> = CompletableDeferred(),
+    )
+
     private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]) + engineDispatcher)
     private val windowSeq = AtomicLong(0L)
+    private val eventSeq = AtomicLong(0L)
 
     /**
      * High-frequency diagnostic events (peaks, resets, rejections); slow collectors drop oldest.
@@ -51,11 +63,14 @@ class PulseMotionPipelineAdapter(
     )
     val events: Flow<MeasurementEngineEvent> = _events.asSharedFlow()
 
-    /**
-     * Durable repetition-completion delivery channel for H5 workout integration; never silently dropped.
-     */
-    private val _repCompletedChannel = Channel<MeasurementEngineEvent.RepCompleted>(capacity = Channel.UNLIMITED)
-    val repCompletedEvents: Flow<MeasurementEngineEvent.RepCompleted> = _repCompletedChannel.receiveAsFlow()
+    private val _deliveryErrors = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val deliveryErrors: Flow<String> = _deliveryErrors.asSharedFlow()
+
+    private var repChannel = Channel<PendingRepDelivery>(
+        capacity = REP_DELIVERY_CAPACITY,
+        onBufferOverflow = BufferOverflow.SUSPEND,
+    )
+    private val consumerRegistered = AtomicBoolean(false)
 
     val snapshot: StateFlow<MotionEngineSnapshot> get() = engine.snapshot
 
@@ -63,74 +78,166 @@ class PulseMotionPipelineAdapter(
     private var activeWindowId: String = ""
     private var activeGeneration: Long = 0L
 
-    fun start(
-        config: MotionProcessingConfig = MotionProcessingConfig(),
-        calibration: MotionCalibrationState = MotionCalibrationState(),
-    ) {
-        val requestedGen = deviceRepository.linkState.value.connectionGeneration
-        val newWindowId = "win-${windowSeq.incrementAndGet()}"
-
-        scope.launch {
-            collectionJob?.cancel()
-            collectionJob = null
-
-            activeWindowId = newWindowId
-            activeGeneration = requestedGen
-            engine.configure(config, calibration)
-            engine.startWindow(connectionGeneration = requestedGen, streamEpoch = 0L, windowId = newWindowId)
-
-            collectionJob = scope.launch {
-                launch {
-                    deviceRepository.linkState.collect { link ->
-                        if (activeWindowId != newWindowId) return@collect
-                        if (link.providerType != DeviceProviderType.REAL_BLE ||
-                            link.connectionGeneration != activeGeneration ||
-                            link.phase == DeviceConnectionState.DISCONNECTED ||
-                            link.phase == DeviceConnectionState.CONNECTION_LOST ||
-                            link.phase == DeviceConnectionState.FAILED
-                        ) {
-                            engine.stopWindow()
-                        }
+    /**
+     * Registers the single authoritative workout consumer for repetition deliveries.
+     * Returns a [Job] that the caller (e.g. coordinator) cancels when tearing down.
+     */
+    fun attachAuthoritativeConsumer(
+        consumerScope: CoroutineScope,
+        onRepDelivered: suspend (PendingRepDelivery) -> Boolean,
+    ): Job {
+        check(consumerRegistered.compareAndSet(false, true)) {
+            "Only one authoritative repetition consumer may be attached at a time"
+        }
+        return consumerScope.launch {
+            try {
+                while (true) {
+                    val delivery = repChannel.receive()
+                    val ok = try {
+                        onRepDelivered(delivery)
+                    } catch (t: Throwable) {
+                        _deliveryErrors.tryEmit("Rep delivery failed for ${delivery.eventId}: ${t.message}")
+                        false
+                    }
+                    delivery.ack.complete(ok)
+                    if (!ok) {
+                        _deliveryErrors.tryEmit("Rep delivery unacknowledged for ${delivery.eventId}")
                     }
                 }
-                deviceRepository.measurementInputs.collect { input ->
+            } finally {
+                consumerRegistered.set(false)
+            }
+        }
+    }
+
+    /**
+     * Legacy helper for tests without explicit coordinator attachment.
+     */
+    val repCompletedEvents: Flow<MeasurementEngineEvent.RepCompleted>
+        get() = kotlinx.coroutines.flow.flow {
+            while (true) {
+                val delivery = repChannel.receive()
+                delivery.ack.complete(true)
+                emit(MeasurementEngineEvent.RepCompleted(delivery.measurement))
+            }
+        }
+
+    suspend fun configureAndStartWindow(
+        config: MotionProcessingConfig = MotionProcessingConfig(),
+        calibration: MotionCalibrationState = MotionCalibrationState(),
+        windowId: String? = null,
+    ): MotionEngineSnapshot = withContext(engineDispatcher) {
+        stopCurrentWindowLocked(reason = "Replaced by new window")
+        val requestedGen = deviceRepository.linkState.value.connectionGeneration
+        val newWindowId = windowId?.takeIf { it.isNotBlank() } ?: "win-${windowSeq.incrementAndGet()}"
+
+        activeWindowId = newWindowId
+        activeGeneration = requestedGen
+        engine.configure(config, calibration)
+        engine.startWindow(connectionGeneration = requestedGen, streamEpoch = 0L, windowId = newWindowId)
+
+        collectionJob = scope.launch {
+            launch {
+                deviceRepository.linkState.collect { link ->
                     if (activeWindowId != newWindowId) return@collect
-                    if (activeGeneration != 0L && input.connectionGeneration != activeGeneration) return@collect
-                    val out = when (input) {
-                        is ImuMeasurementInput.Sample -> engine.processSample(input.sample)
-                        is ImuMeasurementInput.Discontinuity -> engine.handleDiscontinuity(input.event)
+                    if (link.providerType != DeviceProviderType.REAL_BLE ||
+                        link.connectionGeneration != activeGeneration ||
+                        link.phase == DeviceConnectionState.DISCONNECTED ||
+                        link.phase == DeviceConnectionState.CONNECTION_LOST ||
+                        link.phase == DeviceConnectionState.FAILED
+                    ) {
+                        engine.stopWindow()
                     }
-                    out.forEach { ev ->
-                        _events.tryEmit(ev)
-                        if (ev is MeasurementEngineEvent.RepCompleted) {
-                            _repCompletedChannel.send(ev)
+                }
+            }
+            deviceRepository.measurementInputs.collect { input ->
+                if (activeWindowId != newWindowId) return@collect
+                if (activeGeneration != 0L && input.connectionGeneration != activeGeneration) return@collect
+                val out = when (input) {
+                    is ImuMeasurementInput.Sample -> engine.processSample(input.sample)
+                    is ImuMeasurementInput.Discontinuity -> engine.handleDiscontinuity(input.event)
+                }
+                for (ev in out) {
+                    _events.tryEmit(ev)
+                    if (ev is MeasurementEngineEvent.RepCompleted) {
+                        val eventId = "${newWindowId}_rep_${eventSeq.incrementAndGet()}"
+                        val delivery = PendingRepDelivery(
+                            eventId = eventId,
+                            windowId = newWindowId,
+                            measurement = ev.measurement,
+                        )
+                        if (repChannel.trySend(delivery).isFailure) {
+                            // Bounded queue full: suspend briefly on channel or report explicit error
+                            repChannel.send(delivery)
                         }
                     }
                 }
             }
         }
+        engine.snapshot.value
     }
 
     suspend fun startAndAwaitReady(
         config: MotionProcessingConfig = MotionProcessingConfig(),
         calibration: MotionCalibrationState = MotionCalibrationState(),
+    ): MotionEngineSnapshot = configureAndStartWindow(config, calibration)
+
+    suspend fun stopWindow(): MotionEngineSnapshot = withContext(engineDispatcher) {
+        stopCurrentWindowLocked(reason = "Window stopped")
+        engine.snapshot.value
+    }
+
+    suspend fun finishWindow(): MotionEngineSnapshot = withContext(engineDispatcher) {
+        stopCurrentWindowLocked(reason = "Window finished")
+        engine.snapshot.value
+    }
+
+    suspend fun cancelWindow(): MotionEngineSnapshot = withContext(engineDispatcher) {
+        stopCurrentWindowLocked(reason = "Window canceled")
+        drainPendingRepQueue()
+        engine.snapshot.value
+    }
+
+    suspend fun resetWindow(reason: String = "Window reset"): MotionEngineSnapshot = withContext(engineDispatcher) {
+        drainPendingRepQueue()
+        engine.reset(reason)
+        engine.snapshot.value
+    }
+
+    fun start(
+        config: MotionProcessingConfig = MotionProcessingConfig(),
+        calibration: MotionCalibrationState = MotionCalibrationState(),
     ) {
-        start(config, calibration)
-        withContext(engineDispatcher) { }
+        scope.launch { configureAndStartWindow(config, calibration) }
     }
 
     fun stop() {
-        scope.launch {
-            collectionJob?.cancel()
-            collectionJob = null
-            activeWindowId = ""
-            engine.stopWindow()
-        }
+        scope.launch { stopWindow() }
     }
 
     fun reset(reason: String = "Adapter reset") {
-        scope.launch {
-            engine.reset(reason)
+        scope.launch { resetWindow(reason) }
+    }
+
+    private fun stopCurrentWindowLocked(reason: String) {
+        collectionJob?.cancel()
+        collectionJob = null
+        activeWindowId = ""
+        engine.stopWindow()
+        // Drain any stale unconsumed deliveries belonging to previous windows
+        if (reason == "Window canceled" || reason == "Replaced by new window") {
+            drainPendingRepQueue()
         }
+    }
+
+    private fun drainPendingRepQueue() {
+        while (true) {
+            val stale = repChannel.tryReceive().getOrNull() ?: break
+            stale.ack.complete(false)
+        }
+    }
+
+    companion object {
+        const val REP_DELIVERY_CAPACITY = 64
     }
 }

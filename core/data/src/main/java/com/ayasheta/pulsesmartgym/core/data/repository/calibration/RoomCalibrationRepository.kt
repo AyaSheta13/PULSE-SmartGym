@@ -64,6 +64,10 @@ class RoomCalibrationRepository(
     }
 
     private fun CalibrationRecordEntity.toDomain(): ScopedCalibrationRecord? {
+        if (ownerId.isBlank() || deviceId.isBlank() || exerciseId.isBlank() || profileVersion < 1) return null
+        if (!confidence.isFinite() || confidence <= 0f || confidence > 1f) return null
+        if (!gyroBiasXDps.isFinite() || !gyroBiasYDps.isFinite() || !gyroBiasZDps.isFinite()) return null
+        if (!referenceRollDeg.isFinite() || !referencePitchDeg.isFinite()) return null
         val parsedPlacement = SensorPlacement.entries.firstOrNull { it.name == placement } ?: return null
         val parsedOrientation = MountingOrientation.entries.firstOrNull { it.name == mountingOrientation } ?: return null
         return ScopedCalibrationRecord(

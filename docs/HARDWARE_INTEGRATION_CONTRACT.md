@@ -78,3 +78,9 @@ Status flag bits (`status_flags`):
 - **ESP32**: 100 Hz MPU6050 acquisition, stationary 1.5s gyro bias calibration, BLE GATT transport, and health/status reporting.
 - **Android**: Packet decoding, wrap-aware seq/timestamp tracking, Butterworth LPF, adaptive complementary fusion, exercise-specific rep FSM, ROM/tempo calculations, Live Performance chart, Room persistence, and analytics.
 - **Not Supported by Current Firmware**: Battery level telemetry and distance/ToF sensor telemetry.
+
+---
+
+## 5. H5 Coordinator Capability Augmentation
+- `RealBleDeviceDataSource` reports `BleProtocolFamily.PULSE_IMU_V1` with `automaticRepEvents = false` at the transport layer because raw BLE firmware does not emit rep-summary packets.
+- In `GENUINE` physical workout sessions with `PhysicalMeasurementCoordinator` attached, `SetExecutionViewModel.coordinatorAugmentedCapabilities()` enables Android-computed `automaticRepEvents`, `fullPartialClassification`, `angularRom`, `repDuration`, `concentricDuration`, `eccentricDuration`, and `peakAcceleration` for mapped physical profiles (`ex_bicep_curl`, `ex_back_squat`), while keeping `linearRom = false`, `velocity = false`, and `batteryTelemetry = false`.

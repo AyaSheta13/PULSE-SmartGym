@@ -10,6 +10,8 @@ import com.ayasheta.pulsesmartgym.core.data.device.RealBleDeviceDataSource
 import com.ayasheta.pulsesmartgym.core.data.device.ble.AndroidBleTransport
 import com.ayasheta.pulsesmartgym.core.data.device.ble.BleProtocolConfig
 import com.ayasheta.pulsesmartgym.core.data.device.ble.PulseCaptureWriter
+import com.ayasheta.pulsesmartgym.core.data.motion.PhysicalMeasurementCoordinator
+import com.ayasheta.pulsesmartgym.core.data.motion.PulseMotionPipelineAdapter
 import com.ayasheta.pulsesmartgym.core.data.local.database.PulseDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -141,6 +143,14 @@ open class PulseDataContainer(
 
     open val calibrationRepository: CalibrationRepository by lazy {
         RoomCalibrationRepository(database.calibrationDao())
+    }
+
+    open val physicalMeasurementCoordinator: PhysicalMeasurementCoordinator by lazy {
+        PhysicalMeasurementCoordinator(
+            deviceRepository = deviceRepository,
+            calibrationRepository = calibrationRepository,
+            pipelineAdapter = PulseMotionPipelineAdapter(deviceRepository = deviceRepository),
+        )
     }
 
     class IsolatedTestContainer(

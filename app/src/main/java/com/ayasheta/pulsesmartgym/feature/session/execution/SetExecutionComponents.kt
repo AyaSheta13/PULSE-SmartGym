@@ -451,12 +451,17 @@ internal fun LivePerformanceWaveformCard(
     isDeviceAssisted: Boolean,
     isFallbackManual: Boolean,
     isSimulated: Boolean,
+    liveMotionChartState: com.ayasheta.pulsesmartgym.core.data.motion.LiveMotionChartState =
+        com.ayasheta.pulsesmartgym.core.data.motion.LiveMotionChartState(),
     modifier: Modifier = Modifier,
 ) {
     var showSignalInfo by rememberSaveable { mutableStateOf(false) }
 
-    val signalKind = remember(repRecords) {
+    val isLiveTimeSeries = liveMotionChartState.isPhysicalLiveActive && liveMotionChartState.points.size >= 2
+
+    val signalKind = remember(repRecords, isLiveTimeSeries) {
         when {
+            isLiveTimeSeries -> PlottedSignalKind.ANGULAR_ROM
             repRecords.any { it.linearRomCm != null && it.linearRomCm!! >= 0.0 } -> PlottedSignalKind.LINEAR_ROM
             repRecords.any { it.angularRomDegrees != null && it.angularRomDegrees!! >= 0.0 } -> PlottedSignalKind.ANGULAR_ROM
             repRecords.any { it.peakAccelerationMetersPerSecondSquared != null && it.peakAccelerationMetersPerSecondSquared!! >= 0.0 } ->
@@ -466,23 +471,29 @@ internal fun LivePerformanceWaveformCard(
         }
     }
 
-    val seriesValues: List<Double?> = remember(repRecords, signalKind) {
-        when (signalKind) {
-            PlottedSignalKind.LINEAR_ROM -> repRecords.map { it.linearRomCm?.takeIf { v -> v.isFinite() && v >= 0.0 } }
-            PlottedSignalKind.ANGULAR_ROM -> repRecords.map { it.angularRomDegrees?.takeIf { v -> v.isFinite() && v >= 0.0 } }
-            PlottedSignalKind.PEAK_ACCEL -> repRecords.map {
-                it.peakAccelerationMetersPerSecondSquared?.takeIf { v -> v.isFinite() && v >= 0.0 }
+    val seriesValues: List<Double?> = remember(repRecords, signalKind, liveMotionChartState, isLiveTimeSeries) {
+        if (isLiveTimeSeries) {
+            liveMotionChartState.points.map { pt -> if (pt.isGapBreak) null else pt.signalDeg.toDouble() }
+        } else {
+            when (signalKind) {
+                PlottedSignalKind.LINEAR_ROM -> repRecords.map { it.linearRomCm?.takeIf { v -> v.isFinite() && v >= 0.0 } }
+                PlottedSignalKind.ANGULAR_ROM -> repRecords.map { it.angularRomDegrees?.takeIf { v -> v.isFinite() && v >= 0.0 } }
+                PlottedSignalKind.PEAK_ACCEL -> repRecords.map {
+                    it.peakAccelerationMetersPerSecondSquared?.takeIf { v -> v.isFinite() && v >= 0.0 }
+                }
+                PlottedSignalKind.REP_DURATION -> repRecords.map {
+                    it.totalDurationMs?.takeIf { v -> v >= 0L }?.div(1000.0)
+                }
+                null -> emptyList()
             }
-            PlottedSignalKind.REP_DURATION -> repRecords.map {
-                it.totalDurationMs?.takeIf { v -> v >= 0L }?.div(1000.0)
-            }
-            null -> emptyList()
         }
     }
 
     val validValues = remember(seriesValues) { seriesValues.filterNotNull() }
     val hasMeasuredData = validValues.isNotEmpty()
     val statusBadgeText = when {
+        isLiveTimeSeries && repRecords.isNotEmpty() -> "Rep #${repRecords.size} • Live"
+        isLiveTimeSeries -> liveMotionChartState.statusLabel
         hasMeasuredData && isSimulated -> "Rep #${repRecords.size} • Sim"
         hasMeasuredData -> "Rep #${repRecords.size}"
         isFallbackManual || (!isDeviceAssisted && isStarted) -> "Manual • No telemetry"
@@ -542,7 +553,11 @@ internal fun LivePerformanceWaveformCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BasicText(
-                    text = if (signalKind != null) "Motion Trend (${signalKind.label})" else "Motion Trend (This Set)",
+                    text = when {
+                        isLiveTimeSeries -> "Live Motion (${liveMotionChartState.signalLabel})"
+                        signalKind != null -> "Motion Trend (${signalKind.label})"
+                        else -> "Motion Trend (This Set)"
+                    },
                     style = PulseTheme.typography.label.copy(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,

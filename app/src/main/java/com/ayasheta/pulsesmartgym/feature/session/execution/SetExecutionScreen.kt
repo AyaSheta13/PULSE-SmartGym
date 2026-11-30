@@ -63,6 +63,7 @@ fun SetExecutionScreen(
     onSetFinished: (sessionId: String, hasRestStarted: Boolean, nextTarget: SessionSetTarget?, restErrorMessage: String?) -> Unit,
     onSessionCompleted: (String) -> Unit,
     onSessionEndedEarly: (String) -> Unit,
+    onOpenCalibrationClick: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -138,6 +139,7 @@ fun SetExecutionScreen(
         onSimulateDrop = viewModel::simulateConnectionDrop,
         onReconnectDevice = viewModel::reconnectDevice,
         onContinueManually = viewModel::continueManually,
+        onOpenCalibrationClick = onOpenCalibrationClick,
         onRequestEndEarly = viewModel::requestEndEarly,
         onDismissEndEarly = viewModel::dismissEndEarly,
         onConfirmEndEarly = viewModel::confirmEndEarly,
@@ -161,6 +163,7 @@ fun SetExecutionScreenContent(
     onSimulateDrop: () -> Unit = {},
     onReconnectDevice: () -> Unit = {},
     onContinueManually: () -> Unit = {},
+    onOpenCalibrationClick: (String) -> Unit = {},
     onRequestEndEarly: () -> Unit = {},
     onDismissEndEarly: () -> Unit = {},
     onConfirmEndEarly: () -> Unit = {},
@@ -278,12 +281,14 @@ fun SetExecutionScreenContent(
                         )
 
                         if (uiState.trackingCompatibilityNotice != null) {
-                            Box(
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(Color(0xFFFFF4DC))
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 BasicText(
                                     text = uiState.trackingCompatibilityNotice,
@@ -291,7 +296,23 @@ fun SetExecutionScreenContent(
                                         fontSize = 12.sp,
                                         color = Color(0xFF92400E),
                                     ),
+                                    modifier = Modifier.weight(1f),
                                 )
+                                uiState.needsCalibrationForExerciseId?.let { calExId ->
+                                    BasicText(
+                                        text = "Calibrate",
+                                        style = PulseTheme.typography.label.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = PulseTheme.color.primary,
+                                        ),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { onOpenCalibrationClick(calExId) }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .testTag("button_set_calibrate_imu"),
+                                    )
+                                }
                             }
                         }
 
@@ -344,6 +365,7 @@ fun SetExecutionScreenContent(
                             isDeviceAssisted = uiState.isDeviceAssisted,
                             isFallbackManual = uiState.isFallbackManual,
                             isSimulated = uiState.isTelemetrySimulated,
+                            liveMotionChartState = uiState.liveMotionChartState,
                         )
 
                         if (uiState.showSimulateButtons) {

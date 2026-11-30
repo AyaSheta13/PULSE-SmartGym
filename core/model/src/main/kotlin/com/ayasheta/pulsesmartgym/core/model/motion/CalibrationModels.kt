@@ -3,7 +3,9 @@ package com.ayasheta.pulsesmartgym.core.model.motion
 data class CalibrationQualityConfig(
     val minAssessmentSamples: Int = 30,
     val productionCaptureSamples: Int = 100,
+    val minCaptureDurationUs: Long = 250_000L,
     val maxGyroNoiseDps: Float = 3.5f,
+    val maxMeanGyroMagDps: Float = 8.0f,
     val maxAccelMotionStdMps2: Float = 0.85f,
     val maxGravityErrorMps2: Float = 1.6f,
     val maxSampleGapUs: Long = 100_000L,

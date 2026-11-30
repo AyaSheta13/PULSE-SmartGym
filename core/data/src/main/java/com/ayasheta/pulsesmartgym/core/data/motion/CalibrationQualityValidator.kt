@@ -17,7 +17,7 @@ import kotlin.math.sqrt
 
 /**
  * Port of `Pulse Algo/calibration/calibration_manager.py` quality validation and stationary baseline
- * estimation. Never estimates independent 3-axis accelerometer offsets/scales from a single pose.
+ * estimation with additional H5 stationary-motion, timing, and stream-consistency guards.
  */
 object CalibrationQualityValidator {
 
@@ -48,7 +48,17 @@ object CalibrationQualityValidator {
         var hasNonFinite = false
         var hasFault = false
         var hasSaturated = false
+        var hasConservative = false
         var hasDiscontinuity = false
+        var mixedConnGen = false
+        var mixedEpoch = false
+        var mixedGyroCal = false
+        var mixedRawMode = false
+
+        val firstGen = samples.first().connectionGeneration
+        val firstEpoch = samples.first().streamEpoch
+        val firstGyroCal = samples.first().quality.gyroCalApplied
+        val firstRawMode = samples.first().quality.rawMode
 
         samples.forEachIndexed { index, s ->
             if (!s.accelXMps2.isFinite() || !s.accelYMps2.isFinite() || !s.accelZMps2.isFinite() ||
@@ -57,15 +67,15 @@ object CalibrationQualityValidator {
                 hasNonFinite = true
                 return@forEachIndexed
             }
-            if (s.quality.imuError || s.quality.calibrating) {
-                hasFault = true
-            }
-            if (s.quality.saturated) {
-                hasSaturated = true
-            }
-            if (index > 0 && s.discontinuityBefore) {
-                hasDiscontinuity = true
-            }
+            if (s.quality.imuError || s.quality.calibrating) hasFault = true
+            if (s.quality.saturated) hasSaturated = true
+            if (s.quality.conservativeTransition) hasConservative = true
+            if (index > 0 && s.discontinuityBefore) hasDiscontinuity = true
+            if (s.connectionGeneration != firstGen) mixedConnGen = true
+            if (s.streamEpoch != firstEpoch) mixedEpoch = true
+            if (s.quality.gyroCalApplied != firstGyroCal) mixedGyroCal = true
+            if (s.quality.rawMode != firstRawMode) mixedRawMode = true
+
             val p = prevTs
             if (p != null) {
                 val dt = s.unwrappedTimestampUs - p
@@ -92,9 +102,16 @@ object CalibrationQualityValidator {
 
         if (hasFault) issues.add("IMU sensor fault or active firmware calibration flag detected.")
         if (hasSaturated) issues.add("Sensor saturation detected during stationary capture.")
+        if (hasConservative) issues.add("Conservative transition flag detected during calibration capture.")
         if (hasDiscontinuity) issues.add("Stream gap or timestamp discontinuity interrupted calibration.")
+        if (mixedConnGen || mixedEpoch) issues.add("Connection generation or stream epoch changed during calibration.")
+        if (mixedGyroCal || mixedRawMode) issues.add("Mixed compensated/raw mode samples detected during calibration.")
         if (n < config.minAssessmentSamples) {
             issues.add("Insufficient samples ($n < ${config.minAssessmentSamples}); keep sensor still longer.")
+        }
+        val durationUs = (samples.last().unwrappedTimestampUs - samples.first().unwrappedTimestampUs).coerceAtLeast(0L)
+        if (n >= 2 && durationUs < config.minCaptureDurationUs) {
+            issues.add("Capture duration too short (${durationUs / 1000} ms < ${config.minCaptureDurationUs / 1000} ms).")
         }
 
         var meanAx = 0.0; var meanAy = 0.0; var meanAz = 0.0
@@ -126,6 +143,12 @@ object CalibrationQualityValidator {
 
         val accNorm = sqrt(meanAx * meanAx + meanAy * meanAy + meanAz * meanAz).toFloat()
         val gravErr = abs(accNorm - config.gravityMps2)
+        val meanGyroMag = sqrt(meanGx * meanGx + meanGy * meanGy + meanGz * meanGz).toFloat()
+
+        // Constant-rate rotation guard (low std dev but non-zero angular velocity)
+        if (meanGyroMag > config.maxMeanGyroMagDps) {
+            issues.add("Constant angular motion detected during stationary capture (|gyro|=${"%.2f".format(meanGyroMag)} deg/s > ${config.maxMeanGyroMagDps} deg/s).")
+        }
 
         val maxGyroStd = maxOf(stdGx, stdGy, stdGz)
         val maxAccStd = maxOf(stdAx, stdAy, stdAz)
@@ -170,7 +193,7 @@ object CalibrationQualityValidator {
         samples: List<ImuSample>,
         placement: SensorPlacement,
         mountingOrientation: MountingOrientation = MountingOrientation.IDENTITY,
-        calibrationRevision: Long = 1L,
+        calibrationRevision: Long = System.currentTimeMillis(),
         config: CalibrationQualityConfig = CalibrationQualityConfig(),
     ): StationaryBaselineResult {
         val report = assessStationaryQuality(samples, config)
@@ -189,11 +212,10 @@ object CalibrationQualityValidator {
         val n = samples.size.toDouble()
         var meanAx = 0.0; var meanAy = 0.0; var meanAz = 0.0
         var meanGx = 0.0; var meanGy = 0.0; var meanGz = 0.0
-        var anyFirmwareCal = false
+        val allFirmwareCal = samples.all { it.quality.gyroCalApplied }
         for (s in samples) {
             meanAx += s.accelXMps2; meanAy += s.accelYMps2; meanAz += s.accelZMps2
             meanGx += s.gyroXDps; meanGy += s.gyroYDps; meanGz += s.gyroZDps
-            if (s.quality.gyroCalApplied) anyFirmwareCal = true
         }
         meanAx /= n; meanAy /= n; meanAz /= n
         meanGx /= n; meanGy /= n; meanGz /= n
@@ -206,11 +228,11 @@ object CalibrationQualityValidator {
         val refPitchDeg = (atan2(-tAx.toDouble(), sqrt(tAy.toDouble() * tAy + tAz.toDouble() * tAz)) * RAD_TO_DEG).toFloat()
         val refRollDeg = (atan2(tAy.toDouble(), tAz.toDouble()) * RAD_TO_DEG).toFloat()
 
-        // Never double-subtract gyro bias if firmware already applied gyro calibration.
+        // Never double-subtract gyro bias if firmware already applied gyro calibration to all samples.
         val calState = MotionCalibrationState(
-            gyroBiasXDps = if (anyFirmwareCal) 0f else meanGx.toFloat(),
-            gyroBiasYDps = if (anyFirmwareCal) 0f else meanGy.toFloat(),
-            gyroBiasZDps = if (anyFirmwareCal) 0f else meanGz.toFloat(),
+            gyroBiasXDps = if (allFirmwareCal) 0f else meanGx.toFloat(),
+            gyroBiasYDps = if (allFirmwareCal) 0f else meanGy.toFloat(),
+            gyroBiasZDps = if (allFirmwareCal) 0f else meanGz.toFloat(),
             isGyroCalibrated = true,
             isOrientationCalibrated = true,
             calibrationRevision = calibrationRevision,

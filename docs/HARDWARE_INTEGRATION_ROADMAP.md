@@ -19,8 +19,8 @@
 | 3 | H2-S — BLE hardening, capture and analyzer | Complete (follow-up GATT token, ordered input, and freshness safeguards verified) |
 | 4 | H3 — Streaming motion processing and algorithm parity | Complete (corrective work & parity verified in H4) |
 | 5 | H4 — Exercise profiles and calibration | Complete (software profiles, transforms, calibration workflow & Room v6 verified; physical validation deferred) |
-| 6 | H5 — Measurement UI and persistence | Next |
-| 7 | H7 — Software QA and distributable APK | Pending |
+| 6 | H5 — Measurement UI and persistence | Complete (software workout integration, live 20 Hz waveform, Room persistence & analytics verified; physical validation deferred) |
+| 7 | H7 — Software QA and distributable APK | Next |
 | 8 | H8-A — Reviewed main merge and hardware-team handoff | Pending; owner merge approval required |
 | 9 | Deferred H0-P/H2-P, then H6 — Real device and motion accuracy | Deferred until handoff |
 | 10 | H8-B — Physical feedback, fixes and final validated release | Pending real evidence |

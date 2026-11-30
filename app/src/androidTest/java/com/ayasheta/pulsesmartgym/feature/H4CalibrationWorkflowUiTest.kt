@@ -63,7 +63,11 @@ class H4CalibrationWorkflowUiTest {
                 deviceRepository = repo,
                 calibrationRepository = isolated.container.calibrationRepository,
                 authRepository = isolated.container.authRepository,
-                qualityConfig = CalibrationQualityConfig(minAssessmentSamples = 10, productionCaptureSamples = 15),
+                qualityConfig = CalibrationQualityConfig(
+                    minAssessmentSamples = 10,
+                    productionCaptureSamples = 15,
+                    minCaptureDurationUs = 100_000L,
+                ),
             )
 
             composeRule.setContent {
@@ -78,6 +82,7 @@ class H4CalibrationWorkflowUiTest {
 
             // Connect physical BLE transport & emit healthy status
             runBlocking {
+                isolated.container.authRepository.continueAsGuest()
                 repo.startScan()
                 transport.emit(
                     BleTransportEvent.DeviceDiscovered(
@@ -160,13 +165,27 @@ class H4CalibrationWorkflowUiTest {
             }
             composeRule.onNodeWithTag("button_cal_next_baseline").performScrollTo().performClick()
 
+            // Drain the 2-packet mode-transition grace window from CAL before starting baseline capture
+            runBlocking {
+                for (warmup in 0 until 2) {
+                    val payload = buildStationaryBatch5(seq = warmup + 1, t0Us = (warmup * 50_000L) + 900_000L)
+                    transport.emit(
+                        BleTransportEvent.NotificationReceived(
+                            BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
+                            payload,
+                            connectionToken = 1L,
+                        ),
+                    )
+                }
+            }
+
             // Start stationary baseline capture and stream 15 stationary samples (3 x 5-sample packets)
             composeRule.onNodeWithTag("button_cal_start_capture").performScrollTo().performClick()
             composeRule.waitForIdle()
             runBlocking {
                 kotlinx.coroutines.delay(50)
                 for (pkt in 0 until 3) {
-                    val payload = buildStationaryBatch5(seq = pkt + 1, t0Us = (pkt * 50_000L) + 1_000_000L)
+                    val payload = buildStationaryBatch5(seq = pkt + 3, t0Us = (pkt * 50_000L) + 1_000_000L)
                     transport.emit(
                         BleTransportEvent.NotificationReceived(
                             BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
@@ -214,7 +233,7 @@ class H4CalibrationWorkflowUiTest {
 
     private fun buildStationaryBatch5(seq: Int, t0Us: Long): ByteArray {
         val buf = ByteBuffer.allocate(8 + 5 * 14).order(ByteOrder.LITTLE_ENDIAN)
-        buf.put(0x89.toByte())
+        buf.put(0x81.toByte())
         buf.put(5.toByte())
         buf.putShort(seq.toShort())
         buf.putInt(t0Us.toInt())
