@@ -176,7 +176,7 @@ class H8_ADeviceCenterAndDiscoveryUiTest {
         }
 
         composeRule.onNodeWithText("IMU healthy").assertIsDisplayed()
-        composeRule.onNodeWithText("Streaming (100 Hz)").assertIsDisplayed()
+        composeRule.onNodeWithText("Streaming (Nominal 100 Hz)").assertIsDisplayed()
         composeRule.onNodeWithText("Stationary Gyro Calibrated").assertIsDisplayed()
         composeRule.onNodeWithText("Curl & Squat Auto-Tracking Supported").assertIsDisplayed()
         composeRule.onNodeWithTag("button_open_calibration_workflow").assertIsDisplayed()

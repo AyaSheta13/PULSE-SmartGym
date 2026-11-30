@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicLong
 enum class DeliveryTerminalOutcome {
     ACCEPTED,
     REJECTED,
+    INTENTIONALLY_REJECTED,
     CANCELED,
     TIMED_OUT,
     RECOVERABLE_FAILURE,
@@ -45,9 +46,10 @@ data class FinishWindowReport(
     val canceledCount: Int,
     val recoverableFailureCount: Int,
     val outcomes: Map<String, DeliveryTerminalOutcome>,
+    val intentionalRejectedCount: Int = 0,
 ) {
     val hasUnresolvedOrLostDeliveries: Boolean
-        get() = timedOutCount > 0 || canceledCount > 0 || recoverableFailureCount > 0
+        get() = timedOutCount > 0 || rejectedCount > 0 || canceledCount > 0 || recoverableFailureCount > 0
 }
 
 data class WindowInvalidationEvent(
@@ -300,6 +302,7 @@ class PulseMotionPipelineAdapter(
         }
         var timedOut = 0
         var rejected = 0
+        var intentionalRejected = 0
         var canceled = 0
         var recoverable = 0
         for (outcome in outcomes.values) {
@@ -307,6 +310,7 @@ class PulseMotionPipelineAdapter(
                 DeliveryTerminalOutcome.ACCEPTED -> Unit
                 DeliveryTerminalOutcome.TIMED_OUT -> timedOut++
                 DeliveryTerminalOutcome.REJECTED -> rejected++
+                DeliveryTerminalOutcome.INTENTIONALLY_REJECTED -> intentionalRejected++
                 DeliveryTerminalOutcome.CANCELED -> canceled++
                 DeliveryTerminalOutcome.RECOVERABLE_FAILURE -> recoverable++
             }
@@ -322,6 +326,7 @@ class PulseMotionPipelineAdapter(
             canceledCount = canceled,
             recoverableFailureCount = recoverable,
             outcomes = outcomes,
+            intentionalRejectedCount = intentionalRejected,
         )
     }
 

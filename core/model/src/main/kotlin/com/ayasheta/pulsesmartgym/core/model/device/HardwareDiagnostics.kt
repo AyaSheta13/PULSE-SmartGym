@@ -26,6 +26,7 @@ data class HardwareDiagnosticsSnapshot(
     val lastDecodedValuesSummary: String? = null,
     val measurementUnits: String = "deg, cm, m/s^2, ms",
     val lastReceivedTimestampMs: Long? = null,
+    val lastSampleReceivedTimestampMs: Long? = null,
     val detectedRepCount: Int = 0,
     val negotiatedMtu: Int? = null,
     val requestedMtu: Int? = null,

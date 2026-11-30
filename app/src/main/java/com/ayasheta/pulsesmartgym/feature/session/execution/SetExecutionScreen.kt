@@ -404,9 +404,10 @@ fun SetExecutionScreenContent(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
+                                    val recoveryEnabled = !uiState.isBusyFinalizingOrSaving && !uiState.isStartingPhysical
                                     SimActionChip(
                                         label = "Retry Tracking",
-                                        onClick = onRetryTrackingAfterPause,
+                                        onClick = { if (recoveryEnabled) onRetryTrackingAfterPause() },
                                         modifier = Modifier
                                             .weight(1f)
                                             .testTag("button_retry_tracking_after_pause"),
@@ -415,7 +416,7 @@ fun SetExecutionScreenContent(
                                     if (calExId != null) {
                                         SimActionChip(
                                             label = "Recalibrate",
-                                            onClick = { onOpenCalibrationClick(calExId) },
+                                            onClick = { if (recoveryEnabled) onOpenCalibrationClick(calExId) },
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .testTag("button_recalibrate_after_pause"),
@@ -423,7 +424,7 @@ fun SetExecutionScreenContent(
                                     }
                                     SimActionChip(
                                         label = "Continue Manually",
-                                        onClick = onContinueManually,
+                                        onClick = { if (recoveryEnabled) onContinueManually() },
                                         modifier = Modifier
                                             .weight(1f)
                                             .testTag("button_continue_manually_after_pause"),
@@ -474,6 +475,7 @@ fun SetExecutionScreenContent(
                     ) {
                         val primaryCaption = when {
                             uiState.isSaving -> "Saving Set..."
+                            uiState.isFinalizing -> "Finishing Set..."
                             uiState.isStartingPhysical -> "Starting Sensor..."
                             uiState.phase == SetExecutionPhase.Ready -> "Start Set"
                             uiState.phase == SetExecutionPhase.RecoverableError -> "Retry Finish Set"
@@ -482,8 +484,8 @@ fun SetExecutionScreenContent(
                         PulsePrimaryButton(
                             caption = primaryCaption,
                             icon = rememberVectorPainter(CheckMark),
-                            isEnabled = !uiState.isSaving && !uiState.isStartingPhysical && !uiState.showConnectionLostModal,
-                            isLoading = uiState.isSaving || uiState.isStartingPhysical,
+                            isEnabled = !uiState.isBusyFinalizingOrSaving && !uiState.isStartingPhysical && !uiState.showConnectionLostModal,
+                            isLoading = uiState.isBusyFinalizingOrSaving || uiState.isStartingPhysical,
                             onClick = {
                                 if (uiState.phase == SetExecutionPhase.Ready) {
                                     onStartSetClick()
@@ -500,7 +502,7 @@ fun SetExecutionScreenContent(
                         if (uiState.unresolvedFinalizationLoss && uiState.phase == SetExecutionPhase.RecoverableError) {
                             SimActionChip(
                                 label = "Save Retained Reps (${uiState.totalDisplayedReps})",
-                                onClick = onConfirmSaveRetainedReps,
+                                onClick = { if (!uiState.isBusyFinalizingOrSaving) onConfirmSaveRetainedReps() },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("button_confirm_save_retained_reps"),
@@ -510,7 +512,7 @@ fun SetExecutionScreenContent(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable(enabled = !uiState.isEndingEarly, onClick = onRequestEndEarly)
+                                .clickable(enabled = !uiState.isEndingEarly && !uiState.isBusyFinalizingOrSaving, onClick = onRequestEndEarly)
                                 .padding(horizontal = 14.dp, vertical = 8.dp)
                                 .testTag("button_set_execution_end_workout"),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),

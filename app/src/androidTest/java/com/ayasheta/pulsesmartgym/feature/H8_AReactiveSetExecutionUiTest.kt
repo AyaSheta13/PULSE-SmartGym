@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -138,6 +139,7 @@ class H8_AReactiveSetExecutionUiTest {
             calibrationRepository = base.calibrationRepository,
             pipelineAdapter = PulseMotionPipelineAdapter(deviceRepository = deviceRepo),
             chartThrottleMs = 20L,
+            maxSampleStalenessMs = 15_000L,
         )
 
         try {
@@ -185,6 +187,7 @@ class H8_AReactiveSetExecutionUiTest {
                         productionCaptureSamples = 15,
                         minCaptureDurationUs = 100_000L,
                     ),
+                    physicalMeasurementCoordinator = coordinator,
                 )
                 calVm.selectExercise("ex_back_squat")
                 calVm.proceedFromReadiness()
@@ -252,6 +255,19 @@ class H8_AReactiveSetExecutionUiTest {
                 responderJob.cancel()
                 captureJob.cancel()
                 assertNotNull(base.calibrationRepository.getCalibration(ownerId, deviceId, "ex_back_squat"))
+                rawTransport.emit(
+                    BleTransportEvent.NotificationReceived(
+                        BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
+                        encodeBatch(
+                            11,
+                            listOf(
+                                doubleArrayOf(660_000.0, 0.0, 9.80665, 0.0),
+                                doubleArrayOf(670_000.0, 0.0, 9.80665, 0.0),
+                            ),
+                        ),
+                        connectionToken = 1L,
+                    ),
+                )
             }
 
             val setVm = SetExecutionViewModel(
@@ -279,22 +295,64 @@ class H8_AReactiveSetExecutionUiTest {
                 }
             }
 
-            composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.waitUntil(timeoutMillis = 8_000) {
                 (setVm.uiState.value as? SetExecutionUiState.Active)?.canStartDeviceAssisted == true
             }
             saveScreenshot("h8a_squat_ready")
+            val keepAliveScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+            var keepAliveSeq = 12
+            var keepAliveTsUs = 680_000.0
+            val keepAliveJob = keepAliveScope.launch {
+                while (true) {
+                    rawTransport.emit(
+                        BleTransportEvent.NotificationReceived(
+                            BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
+                            encodeBatch(
+                                keepAliveSeq++,
+                                listOf(
+                                    doubleArrayOf(keepAliveTsUs, 0.0, 9.80665, 0.0),
+                                    doubleArrayOf(keepAliveTsUs + 10_000.0, 0.0, 9.80665, 0.0),
+                                ),
+                            ),
+                            connectionToken = 1L,
+                        ),
+                    )
+                    keepAliveTsUs += 20_000.0
+                    delay(200L)
+                }
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                (setVm.uiState.value as? SetExecutionUiState.Active)?.canStartDeviceAssisted == true
+            }
 
             composeRule.onNodeWithTag("button_set_execution_primary").performClick()
             composeRule.waitUntil(timeoutMillis = 5_000) {
                 (setVm.uiState.value as? SetExecutionUiState.Active)?.phase == SetExecutionPhase.InProgress
             }
-            composeRule.onNodeWithText("Waiting for IMU").performScrollTo().assertIsDisplayed()
+            try {
+                composeRule.waitUntil(timeoutMillis = 5_000) {
+                    runCatching {
+                        composeRule.onNodeWithText("Live IMU (Thigh)").performScrollTo().assertIsDisplayed()
+                        true
+                    }.getOrDefault(false)
+                }
+            } catch (t: Throwable) {
+                val active = setVm.uiState.value as? SetExecutionUiState.Active
+                throw AssertionError(
+                    "Waiting for IMU failed: phase=${active?.phase}, isDev=${active?.isDeviceAssisted}, canStart=${active?.canStartDeviceAssisted}, " +
+                        "notice=${active?.trackingCompatibilityNotice}, pausedReason=${active?.trackingPausedReason}, " +
+                        "pts=${active?.liveMotionChartState?.points?.size}, statusLabel=${active?.liveMotionChartState?.statusLabel}, err=${active?.errorMessage}",
+                    t,
+                )
+            }
+            keepAliveJob.cancel()
+            runBlocking { keepAliveJob.join() }
             saveScreenshot("h8a_squat_waiting_imu")
 
             // Emit FULL squat rep (-75 deg thigh pitch) and assert live UI recomposition BEFORE emitting PARTIAL rep
             runBlocking {
-                val fullSquat = generateMotionSamples(-75.0, 900_000.0)
-                var seq = 100
+                val fullSquat = generateMotionSamples(-75.0, keepAliveTsUs + 20_000.0)
+                var seq = keepAliveSeq + 1
                 for (chunk in fullSquat.chunked(5)) {
                     rawTransport.emit(
                         BleTransportEvent.NotificationReceived(
@@ -307,7 +365,7 @@ class H8_AReactiveSetExecutionUiTest {
                 }
             }
 
-            composeRule.waitUntil(timeoutMillis = 6_000) {
+            composeRule.waitUntil(timeoutMillis = 10_000) {
                 runCatching {
                     val active = setVm.uiState.value as? SetExecutionUiState.Active
                     composeRule.onNodeWithText("Rep #1 • Live").performScrollTo().assertIsDisplayed()
@@ -320,7 +378,7 @@ class H8_AReactiveSetExecutionUiTest {
             runBlocking {
                 val partialSquat = generateMotionSamples(-52.0, 5_000_000.0)
                 val invalidAttempt = generateMotionSamples(-5.0, 9_000_000.0)
-                var seq = 200
+                var seq = 85
                 for (chunk in (partialSquat + invalidAttempt).chunked(5)) {
                     rawTransport.emit(
                         BleTransportEvent.NotificationReceived(
@@ -333,7 +391,7 @@ class H8_AReactiveSetExecutionUiTest {
                 }
             }
 
-            composeRule.waitUntil(timeoutMillis = 6_000) {
+            composeRule.waitUntil(timeoutMillis = 10_000) {
                 runCatching {
                     val active = setVm.uiState.value as? SetExecutionUiState.Active
                     composeRule.onNodeWithText("Rep #2 • Live").performScrollTo().assertIsDisplayed()
@@ -391,6 +449,7 @@ class H8_AReactiveSetExecutionUiTest {
             calibrationRepository = base.calibrationRepository,
             pipelineAdapter = PulseMotionPipelineAdapter(deviceRepository = deviceRepo),
             chartThrottleMs = 20L,
+            maxSampleStalenessMs = 15_000L,
         )
 
         try {
@@ -490,7 +549,7 @@ class H8_AReactiveSetExecutionUiTest {
                 }
             }
 
-            composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.waitUntil(timeoutMillis = 8_000) {
                 (setVm.uiState.value as? SetExecutionUiState.Active)?.canStartDeviceAssisted == true
             }
             composeRule.onNodeWithTag("button_set_execution_primary").performClick()

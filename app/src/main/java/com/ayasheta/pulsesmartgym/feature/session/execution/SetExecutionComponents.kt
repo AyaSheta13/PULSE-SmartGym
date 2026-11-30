@@ -326,7 +326,8 @@ internal fun UnifiedRepAndWeightCard(
                             .size(48.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(Color(0xFFF3F2F0))
-                            .clickable(enabled = canAdjustReps, onClick = onIncrementRep),
+                            .clickable(enabled = canAdjustReps, onClick = onIncrementRep)
+                            .testTag("button_rep_increment"),
                         contentAlignment = Alignment.Center,
                     ) {
                         Image(

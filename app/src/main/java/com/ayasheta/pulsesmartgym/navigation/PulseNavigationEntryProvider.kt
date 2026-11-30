@@ -990,6 +990,7 @@ fun rememberPulseEntryProvider(
                 calibrationRepository = dataContainer.calibrationRepository,
                 authRepository = dataContainer.authRepository,
                 initialExerciseId = key.initialExerciseId,
+                physicalMeasurementCoordinator = dataContainer.physicalMeasurementCoordinator,
             )
         }
         CalibrationWorkflowScreen(

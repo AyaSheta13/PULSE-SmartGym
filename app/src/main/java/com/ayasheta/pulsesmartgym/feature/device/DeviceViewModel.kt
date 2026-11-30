@@ -29,6 +29,7 @@ enum class DiscoveryScreenStage {
     CONNECTING,
     CONNECTED_SUCCESS,
     CONNECTION_FAILED,
+    CONNECTION_LOST,
     PROTOCOL_NOT_CONFIGURED,
     PERMISSION_OR_BLUETOOTH_BLOCKED,
 }
@@ -93,6 +94,7 @@ class DeviceViewModel(
                 DiscoveryScreenStage.PERMISSION_OR_BLUETOOTH_BLOCKED
             link.phase == DeviceConnectionState.SCANNING -> DiscoveryScreenStage.SEARCHING
             link.phase == DeviceConnectionState.CONNECTING -> DiscoveryScreenStage.CONNECTING
+            link.phase == DeviceConnectionState.CONNECTION_LOST -> DiscoveryScreenStage.CONNECTION_LOST
             link.phase == DeviceConnectionState.FAILED -> DiscoveryScreenStage.CONNECTION_FAILED
             link.phase == DeviceConnectionState.CONNECTED -> DiscoveryScreenStage.CONNECTED_SUCCESS
             link.hasSearched && devices.isEmpty() -> DiscoveryScreenStage.NO_DEVICES

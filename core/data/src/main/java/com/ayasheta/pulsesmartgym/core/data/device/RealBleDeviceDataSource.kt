@@ -265,6 +265,7 @@ class RealBleDeviceDataSource(
                 lastRawSensorSummary = null,
                 lastDecodedValuesSummary = null,
                 lastReceivedTimestampMs = null,
+                lastSampleReceivedTimestampMs = null,
                 latestSequenceNumber = null,
                 latestSensorTimestampUs = null,
                 latestPacketSizeBytes = null,
@@ -1341,6 +1342,7 @@ class RealBleDeviceDataSource(
                             packetsPerSecond = pktRate,
                             lastPacketHex = decoded.rawHex,
                             lastReceivedTimestampMs = nowMs,
+                        lastSampleReceivedTimestampMs = nowMs,
                             lastError = track.rejectionReason ?: cur.lastError,
                         )
                     }
@@ -1456,6 +1458,7 @@ class RealBleDeviceDataSource(
                         lastRawSensorSummary = "ax=${lastSample.rawAx}, ay=${lastSample.rawAy}, az=${lastSample.rawAz} | gx=${lastSample.rawGx}, gy=${lastSample.rawGy}, gz=${lastSample.rawGz}",
                         lastDecodedValuesSummary = "a=(${"%.2f".format(lastSample.accelXMps2)}, ${"%.2f".format(lastSample.accelYMps2)}, ${"%.2f".format(lastSample.accelZMps2)}) m/s² | g=(${"%.1f".format(lastSample.gyroXDps)}, ${"%.1f".format(lastSample.gyroYDps)}, ${"%.1f".format(lastSample.gyroZDps)}) °/s",
                         lastReceivedTimestampMs = nowMs,
+                        lastSampleReceivedTimestampMs = nowMs,
                         capturedPacketCount = captureStats?.capturedPacketCount ?: cur.capturedPacketCount,
                         capturedSampleCount = captureStats?.capturedSampleCount ?: cur.capturedSampleCount,
                         captureElapsedMs = captureStats?.elapsedMs ?: cur.captureElapsedMs,
@@ -1582,6 +1585,7 @@ class RealBleDeviceDataSource(
                         androidQueueOverflowCount = queueOverflowCounter.get(),
                         lastPacketHex = decoded.rawHex,
                         lastReceivedTimestampMs = nowMs,
+                        lastSampleReceivedTimestampMs = nowMs,
                         lastError = "Malformed packet (${decoded.characteristicUuid}): ${decoded.reason}",
                     )
                 }
@@ -1703,6 +1707,7 @@ class RealBleDeviceDataSource(
                             decoded.totalDurationMs?.let { append(" | Dur=${it}ms") }
                         },
                         lastReceivedTimestampMs = nowMs,
+                        lastSampleReceivedTimestampMs = nowMs,
                         detectedRepCount = if (dupDelta == 0L) cur.detectedRepCount + 1 else cur.detectedRepCount,
                     )
                 }
@@ -1720,6 +1725,7 @@ class RealBleDeviceDataSource(
                         lastRawSensorSummary = "ax=${"%.2f".format(decoded.accelXMs2)}, ay=${"%.2f".format(decoded.accelYMs2)}, az=${"%.2f".format(decoded.accelZMs2)}, gz=${decoded.gyroZDps}",
                         lastDecodedValuesSummary = "dist=${decoded.distanceCm ?: "N/A"} cm @ +${decoded.timestampOffsetMs}ms",
                         lastReceivedTimestampMs = nowMs,
+                        lastSampleReceivedTimestampMs = nowMs,
                     )
                 }
             }
@@ -1739,6 +1745,7 @@ class RealBleDeviceDataSource(
                         lastRawSensorSummary = "Battery=${decoded.batteryPercent}%",
                         lastDecodedValuesSummary = "BatteryUpdated(${decoded.batteryPercent}%)",
                         lastReceivedTimestampMs = nowMs,
+                        lastSampleReceivedTimestampMs = nowMs,
                     )
                 }
             }
@@ -1751,6 +1758,7 @@ class RealBleDeviceDataSource(
                         packetsPerSecond = rate,
                         lastPacketHex = decoded.rawHex,
                         lastReceivedTimestampMs = nowMs,
+                        lastSampleReceivedTimestampMs = nowMs,
                         lastError = "Malformed packet: ${decoded.reason}",
                     )
                 }

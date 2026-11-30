@@ -152,6 +152,7 @@ open class PulseDataContainer(
             deviceRepository = deviceRepository,
             calibrationRepository = calibrationRepository,
             pipelineAdapter = PulseMotionPipelineAdapter(deviceRepository = deviceRepository),
+            requireRuntimePlacementConfirmation = true,
         )
     }
 

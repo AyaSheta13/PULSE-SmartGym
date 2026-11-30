@@ -18,8 +18,9 @@
 | Runtime health suspension (`TrackingPaused`) while BLE stays `CONNECTED` | **VERIFIED** | `SetExecutionPhase.TrackingPaused`, `PhysicalMeasurementCoordinator.suspendWindowForHealthLoss`, `H8_AReactiveSetExecutionUiTest` |
 | Thread-confined rep delivery (`Dispatchers.Main.immediate`), manual rep +/- during auto-tracking, finalization loss confirmation, process restoration | **VERIFIED** | `SetExecutionViewModel.kt`, `SetExecutionUiState.kt`, `SetExecutionScreen.kt` |
 | Full Squat (`ex_back_squat`) CAL → Workout E2E + F17 `Dyn. Accel Residual` labeling | **VERIFIED** | `H8_AReactiveSetExecutionUiTest`, `SessionDetailsScreen.kt`, `TrainingProgressScreen.kt`, `SetExecutionComponents.kt` |
-| Full automated regression (**264/264** tests) + `lintDebug` + `assembleDebug` + `assembleRelease` | **VERIFIED** | `docs/H8_A_FULL_REGRESSION_REPORT.md` |
-| Clean APK install & launch + Visual QA screenshots | **VERIFIED** | `docs/H8_A_APK_DELIVERY_REPORT.md`, `docs/H8_A_VISUAL_QA_REPORT.md`, `docs/screenshots/h8a/` |
+| Full automated regression (**274/274** tests: 273 Gradle + 1 Python) + `lintDebug` + `assembleDebug` + `assembleRelease` | **VERIFIED** | `docs/H8_A_FULL_REGRESSION_REPORT.md` |
+| P12 (`a4c631fa`) → H8-A in-place upgrade + Clean APK install & launch + Visual QA screenshots | **VERIFIED** | `docs/H8_A_APK_DELIVERY_REPORT.md`, `docs/H8_A_VISUAL_QA_REPORT.md`, `docs/screenshots/h8a/` |
+| Release blockers `R01`–`R10` + Analytics metric compatibility (§12) | **VERIFIED** | `docs/H8_A_FINAL_CLOSURE_REPORT.md`, `docs/H8_A_FINAL_ISSUE_CLOSURE_MATRIX.md` |
 | Physical ESP32 hardware validation (`H0-P` / `H2-P` / `H6`) | **DEFERRED** | Intentionally deferred to hardware-team handoff |
 
 ## 2. Diff Scope vs `main` (`a4c631fae1eb0c0c6635589e3bd7dd240b73445a`)

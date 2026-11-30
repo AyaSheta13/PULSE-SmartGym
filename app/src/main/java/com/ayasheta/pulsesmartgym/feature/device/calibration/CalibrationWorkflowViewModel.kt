@@ -3,6 +3,7 @@ package com.ayasheta.pulsesmartgym.feature.device.calibration
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ayasheta.pulsesmartgym.core.data.motion.CalibrationQualityValidator
+import com.ayasheta.pulsesmartgym.core.data.motion.PhysicalMeasurementCoordinator
 import com.ayasheta.pulsesmartgym.core.model.device.CalibrationPhase
 import com.ayasheta.pulsesmartgym.core.model.device.CommandStatusSnapshot
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceConnectionState
@@ -71,6 +72,7 @@ class CalibrationWorkflowViewModel(
     private val qualityConfig: CalibrationQualityConfig = CalibrationQualityConfig(),
     private val noDataTimeoutMs: Long = 3_000L,
     private val maxCaptureTimeoutMs: Long = 15_000L,
+    private val physicalMeasurementCoordinator: PhysicalMeasurementCoordinator? = null,
 ) : ViewModel() {
 
     private data class FrozenCaptureContext(
@@ -420,6 +422,14 @@ class CalibrationWorkflowViewModel(
                 )
                 try {
                     calibrationRepository.saveValidCalibration(record)
+                    physicalMeasurementCoordinator?.confirmPlacementForCurrentSession(
+                        ownerId = record.ownerId,
+                        deviceId = record.deviceId,
+                        profileId = record.profileId,
+                        profileVersion = record.profileVersion,
+                        placement = record.placement,
+                        calibrationRevision = record.calibrationRevision,
+                    )
                     persisted = record
                 } catch (t: Throwable) {
                     persistenceError = "Failed to persist calibration: ${t.message}"

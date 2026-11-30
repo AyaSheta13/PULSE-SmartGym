@@ -140,6 +140,7 @@ fun DeviceDiscoveryScreenContent(
         DiscoveryScreenStage.NO_DEVICES -> "Device Discovery"
         DiscoveryScreenStage.CONNECTING -> "Connecting"
         DiscoveryScreenStage.CONNECTED_SUCCESS -> "Device Connected"
+        DiscoveryScreenStage.CONNECTION_LOST -> "Connection Lost"
         DiscoveryScreenStage.CONNECTION_FAILED -> "Device Discovery"
         DiscoveryScreenStage.PROTOCOL_NOT_CONFIGURED,
         DiscoveryScreenStage.PERMISSION_OR_BLUETOOTH_BLOCKED,
@@ -594,6 +595,52 @@ fun DeviceDiscoveryScreenContent(
                     )
                 }
 
+                DiscoveryScreenStage.CONNECTION_LOST -> {
+                    val link = uiState.linkState
+                    val deviceName = link.selectedDevice?.name ?: "PULSE-IMU-01"
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color.White)
+                            .border(BorderStroke(1.dp, Color(0xFFFDE68A)), RoundedCornerShape(18.dp))
+                            .padding(22.dp)
+                            .testTag("discovery_connection_lost_card"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BasicText(
+                            text = "Connection Lost",
+                            style = PulseTheme.typography.sectionTitle.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFD97706),
+                            ),
+                        )
+                        BasicText(
+                            text = link.failureReason ?: "Lost BLE connection to $deviceName. Keep the pod powered and nearby to reconnect.",
+                            style = PulseTheme.typography.contentPrimary.copy(
+                                fontSize = 14.sp,
+                                color = Color(0xFF6B6763),
+                                textAlign = TextAlign.Center,
+                            ),
+                        )
+                    }
+                    PulsePrimaryButton(
+                        caption = "Reconnect Device",
+                        onClick = onRetryConnectionClick,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("button_reconnect_lost_device"),
+                    )
+                    OutlinedActionButton(
+                        caption = "Search Again",
+                        onClick = onRescanClick,
+                        modifier = Modifier.testTag("button_rescan_after_loss"),
+                    )
+                }
+
                 DiscoveryScreenStage.CONNECTED_SUCCESS -> {
                     val link = uiState.linkState
                     val isSimulated = uiState.activeProviderType == DeviceProviderType.SIMULATED || link.isSimulated
@@ -703,7 +750,12 @@ fun DeviceDiscoveryScreenContent(
                             DetailRow(
                                 "Sensor Stream",
                                 when (diag.streamState) {
-                                    ImuStreamState.STREAMING -> if (diag.latestImuSample != null) "Active (100 Hz)" else "Waiting for samples"
+                                    ImuStreamState.STREAMING -> when {
+                                        diag.androidObservedSampleRateHz > 0.5 ->
+                                            "Streaming (${String.format(java.util.Locale.US, "%.1f", diag.androidObservedSampleRateHz)} Hz)"
+                                        diag.latestImuSample != null -> "Active (Nominal 100 Hz)"
+                                        else -> "Waiting for samples"
+                                    }
                                     ImuStreamState.CALIBRATING -> "Calibrating"
                                     ImuStreamState.FAULT -> "Fault"
                                     else -> "Idle / Waiting"

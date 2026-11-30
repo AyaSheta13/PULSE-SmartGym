@@ -40,6 +40,7 @@ import com.ayasheta.pulsesmartgym.core.model.device.ImuStreamState
 import com.ayasheta.pulsesmartgym.feature.device.DeviceUiState
 import com.ayasheta.pulsesmartgym.feature.device.DeviceViewModel
 import com.ayasheta.pulsesmartgym.feature.device.components.PulsePodIllustration
+import com.ayasheta.pulsesmartgym.feature.device.permissions.BluetoothReadinessState
 import com.ayasheta.pulsesmartgym.feature.workout.components.WorkoutPalette
 
 @Composable
@@ -193,12 +194,45 @@ fun MyDeviceScreenContent(
                     isConnected = isConnected,
                 )
                 Spacer(modifier = Modifier.height(18.dp))
-                val badgeBg = if (isConnected) Color(0xFFE7F8F1) else Color(0xFFF3F1EF)
-                val dotColor = if (isConnected) Color(0xFF00B87C) else Color(0xFF9CA3AF)
-                val badgeTextColor = if (isConnected) Color(0xFF0A8F63) else Color(0xFF6B7280)
+                val badgeBg = when (link.phase) {
+                    DeviceConnectionState.CONNECTED -> Color(0xFFE7F8F1)
+                    DeviceConnectionState.SCANNING,
+                    DeviceConnectionState.CONNECTING,
+                    -> Color(0xFFEFF6FF)
+                    DeviceConnectionState.CONNECTION_LOST,
+                    DeviceConnectionState.FAILED,
+                    -> Color(0xFFFEF3C7)
+                    DeviceConnectionState.DISCONNECTED -> Color(0xFFF3F1EF)
+                }
+                val dotColor = when (link.phase) {
+                    DeviceConnectionState.CONNECTED -> Color(0xFF00B87C)
+                    DeviceConnectionState.SCANNING,
+                    DeviceConnectionState.CONNECTING,
+                    -> Color(0xFF2563EB)
+                    DeviceConnectionState.CONNECTION_LOST -> Color(0xFFD97706)
+                    DeviceConnectionState.FAILED -> Color(0xFFDC2626)
+                    DeviceConnectionState.DISCONNECTED -> Color(0xFF9CA3AF)
+                }
+                val badgeTextColor = when (link.phase) {
+                    DeviceConnectionState.CONNECTED -> Color(0xFF0A8F63)
+                    DeviceConnectionState.SCANNING,
+                    DeviceConnectionState.CONNECTING,
+                    -> Color(0xFF1D4ED8)
+                    DeviceConnectionState.CONNECTION_LOST -> Color(0xFFB45309)
+                    DeviceConnectionState.FAILED -> Color(0xFFB91C1C)
+                    DeviceConnectionState.DISCONNECTED -> Color(0xFF6B7280)
+                }
                 val badgeText = when {
                     isConnected && deviceName != null && link.isSimulated -> "$deviceName Connected (Simulated)"
                     isConnected && deviceName != null -> "$deviceName Connected"
+                    link.phase == DeviceConnectionState.SCANNING -> "Searching for PULSE Devices..."
+                    link.phase == DeviceConnectionState.CONNECTING -> "Connecting to ${deviceName ?: "PULSE-IMU-01"}..."
+                    link.phase == DeviceConnectionState.CONNECTION_LOST -> "Connection Lost"
+                    link.phase == DeviceConnectionState.FAILED -> "Connection Failed"
+                    uiState.activeProviderType == DeviceProviderType.REAL_BLE &&
+                        uiState.bluetoothReadiness == BluetoothReadinessState.BLUETOOTH_DISABLED -> "Bluetooth Disabled"
+                    uiState.activeProviderType == DeviceProviderType.REAL_BLE &&
+                        uiState.bluetoothReadiness != BluetoothReadinessState.READY -> "Bluetooth Permission Required"
                     else -> "No Device Connected"
                 }
                 Row(
@@ -279,7 +313,12 @@ fun MyDeviceScreenContent(
                         StatusRow("IMU Health", imuHealthLabel, valueColor = imuHealthColor)
 
                         val streamLabel = when (diag.streamState) {
-                            ImuStreamState.STREAMING -> if (diag.latestImuSample != null) "Streaming (100 Hz)" else "Waiting for sensor data"
+                            ImuStreamState.STREAMING -> when {
+                                diag.androidObservedSampleRateHz > 0.5 ->
+                                    "Streaming (${String.format(java.util.Locale.US, "%.1f", diag.androidObservedSampleRateHz)} Hz)"
+                                diag.latestImuSample != null -> "Streaming (Nominal 100 Hz)"
+                                else -> "Waiting for sensor data"
+                            }
                             ImuStreamState.CALIBRATING -> "Calibrating"
                             ImuStreamState.FAULT -> "Stream fault"
                             else -> "Idle / Waiting"
@@ -389,20 +428,49 @@ fun MyDeviceScreenContent(
                         .testTag("my_device_automation_card"),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    val isBusyTransition = link.phase == DeviceConnectionState.SCANNING ||
+                        link.phase == DeviceConnectionState.CONNECTING
+                    val statusHeadline = when {
+                        link.phase == DeviceConnectionState.SCANNING -> "Searching for PULSE BLE Devices"
+                        link.phase == DeviceConnectionState.CONNECTING -> "Connecting to ${link.selectedDevice?.name ?: "PULSE-IMU-01"}"
+                        link.phase == DeviceConnectionState.CONNECTION_LOST -> "BLE Connection Lost"
+                        link.phase == DeviceConnectionState.FAILED -> "Connection Failed"
+                        uiState.activeProviderType == DeviceProviderType.REAL_BLE &&
+                            uiState.bluetoothReadiness == BluetoothReadinessState.BLUETOOTH_DISABLED -> "Bluetooth Disabled"
+                        uiState.activeProviderType == DeviceProviderType.REAL_BLE &&
+                            uiState.bluetoothReadiness != BluetoothReadinessState.READY -> "Bluetooth Permission Denied"
+                        else -> "Smart Workout Automation"
+                    }
                     BasicText(
-                        text = "Smart Workout Automation",
+                        text = statusHeadline,
                         style = PulseTheme.typography.cardTitle.copy(
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
                             color = WorkoutPalette.TextPrimary,
                         ),
                     )
-                    BasicText(
-                        text = if (uiState.activeProviderType == DeviceProviderType.REAL_BLE) {
+                    val statusBody = when {
+                        link.phase == DeviceConnectionState.SCANNING ->
+                            "Scanning for nearby PULSE-IMU-01 hardware. Open Discovery to view results or cancel search."
+                        link.phase == DeviceConnectionState.CONNECTING ->
+                            "Establishing BLE GATT connection and subscribing to IMU notifications..."
+                        link.phase == DeviceConnectionState.CONNECTION_LOST ->
+                            link.failureReason ?: "The BLE link dropped unexpectedly. Reconnect your pod or continue manually."
+                        link.phase == DeviceConnectionState.FAILED ->
+                            link.failureReason ?: "Could not connect to the selected pod. Retry search & connection."
+                        uiState.activeProviderType == DeviceProviderType.REAL_BLE &&
+                            uiState.bluetoothReadiness == BluetoothReadinessState.BLUETOOTH_DISABLED ->
+                            "Turn on Bluetooth in Android Settings to scan and connect PULSE-IMU-01."
+                        uiState.activeProviderType == DeviceProviderType.REAL_BLE &&
+                            uiState.bluetoothReadiness != BluetoothReadinessState.READY ->
+                            "Grant Nearby Devices / Bluetooth permissions to scan and connect PULSE-IMU-01."
+                        uiState.activeProviderType == DeviceProviderType.REAL_BLE ->
                             "Pair your PULSE-IMU-01 smart pod over Bluetooth LE for automatic Curl & Squat repetition tracking, live motion metrics, and guided sensor calibration."
-                        } else {
+                        else ->
                             "Use the Demo Simulator to preview automatic repetition tracking, live motion charts, and rest intervals without physical hardware."
-                        },
+                    }
+                    BasicText(
+                        text = statusBody,
                         style = PulseTheme.typography.contentPrimary.copy(
                             fontSize = 14.sp,
                             lineHeight = 20.sp,
@@ -418,19 +486,29 @@ fun MyDeviceScreenContent(
                         ProviderChip(
                             label = "Demo Simulator",
                             selected = uiState.activeProviderType == DeviceProviderType.SIMULATED,
-                            onClick = { onSelectProvider(DeviceProviderType.SIMULATED) },
+                            onClick = { if (!isBusyTransition) onSelectProvider(DeviceProviderType.SIMULATED) },
                             modifier = Modifier.weight(1f).testTag("provider_chip_simulated"),
                         )
                         ProviderChip(
                             label = "Physical BLE",
                             selected = uiState.activeProviderType == DeviceProviderType.REAL_BLE,
-                            onClick = { onSelectProvider(DeviceProviderType.REAL_BLE) },
+                            onClick = { if (!isBusyTransition) onSelectProvider(DeviceProviderType.REAL_BLE) },
                             modifier = Modifier.weight(1f).testTag("provider_chip_real_ble"),
                         )
                     }
 
+                    val primaryCtaCaption = when (link.phase) {
+                        DeviceConnectionState.SCANNING -> "Searching... View Discovery"
+                        DeviceConnectionState.CONNECTING -> "Connecting... View Progress"
+                        DeviceConnectionState.CONNECTION_LOST -> "Reconnect Device"
+                        DeviceConnectionState.FAILED -> "Retry Search & Connect"
+                        DeviceConnectionState.DISCONNECTED,
+                        DeviceConnectionState.CONNECTED,
+                        -> "Search & Connect Device"
+                    }
                     PulsePrimaryButton(
-                        caption = "Search & Connect Device",
+                        caption = primaryCtaCaption,
+                        isEnabled = link.phase != DeviceConnectionState.CONNECTING,
                         onClick = onSearchAndConnectClick,
                         modifier = Modifier
                             .fillMaxWidth()

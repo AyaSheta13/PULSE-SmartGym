@@ -22,6 +22,7 @@ enum class TrackingMode {
 enum class MeasurementOrigin {
     MANUAL_INPUT,
     SENSOR_TELEMETRY,
+    INCOMPLETE_SENSOR_TELEMETRY,
     SIMULATED_TELEMETRY,
     MANUAL_CORRECTION,
 }
