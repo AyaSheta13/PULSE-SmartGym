@@ -651,7 +651,7 @@ private fun PerformanceTrendsCard(
                 style = PulseTheme.typography.contentPrimary.copy(fontSize = 13.sp, color = WorkoutPalette.TextPrimary),
             )
             BasicText(
-                text = "Rep Duration: $durText  •  Peak Accel: $accelText",
+                text = "Rep Duration: $durText  •  Dyn. Accel Residual: $accelText",
                 style = PulseTheme.typography.contentPrimary.copy(fontSize = 13.sp, color = WorkoutPalette.TextPrimary),
             )
             BasicText(

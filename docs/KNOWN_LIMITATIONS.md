@@ -15,3 +15,5 @@
    - `LivePerformanceWaveformCard` supports **live 20 Hz IMU time-series rendering** (with `null` gap breaks across discontinuities and connection loss) during active `GENUINE` physical sets, and falls back to **per-repetition summary telemetry** (`Linear ROM cm`, `Angular ROM °`, `Peak Accel m/s²`, or `Rep Duration s`) for Demo/legacy/manual-fallback sets.
 5. **Accessibility Walkthrough**:
    - Verified via Compose semantics and `1.3x` font-scale instrumentation tests; an interactive TalkBack audio walkthrough on a physical device was not performed.
+6. **H8-A Pre-Merge Scope**:
+   - Physical ESP32 validation (`H0-P` / `H2-P` / `H6`) remains deferred until hardware-team handoff; automatic physical tracking remains intentionally scoped to `ex_bicep_curl` and `ex_back_squat`.

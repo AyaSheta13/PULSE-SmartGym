@@ -12,6 +12,7 @@ import com.ayasheta.pulsesmartgym.core.model.session.SessionStatus
 enum class SetExecutionPhase {
     Ready,
     InProgress,
+    TrackingPaused,
     Saving,
     Completed,
     ConnectionLost,
@@ -78,15 +79,20 @@ sealed interface SetExecutionUiState {
         val needsCalibrationForExerciseId: String? = null,
         val liveMotionChartState: LiveMotionChartState = LiveMotionChartState(),
         val isStartingPhysical: Boolean = false,
+        val trackingPausedReason: String? = null,
+        val unresolvedFinalizationLoss: Boolean = false,
     ) : SetExecutionUiState {
         val totalDisplayedReps: Int get() = fullReps + partialReps
         val isStarted: Boolean get() = phase != SetExecutionPhase.Ready
         val isSaving: Boolean get() = phase == SetExecutionPhase.Saving
         val showConnectionLostModal: Boolean get() = phase == SetExecutionPhase.ConnectionLost
         val canAdjustRepsManually: Boolean
-            get() = phase == SetExecutionPhase.InProgress && (!isDeviceAssisted || isFallbackManual)
+            get() = phase == SetExecutionPhase.InProgress || phase == SetExecutionPhase.TrackingPaused
         val canAdjustWeight: Boolean
-            get() = phase == SetExecutionPhase.Ready || phase == SetExecutionPhase.InProgress || phase == SetExecutionPhase.RecoverableError
+            get() = phase == SetExecutionPhase.Ready ||
+                phase == SetExecutionPhase.InProgress ||
+                phase == SetExecutionPhase.TrackingPaused ||
+                phase == SetExecutionPhase.RecoverableError
     }
 }
 

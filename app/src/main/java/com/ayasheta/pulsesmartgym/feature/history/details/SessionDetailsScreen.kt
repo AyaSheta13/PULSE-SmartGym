@@ -583,7 +583,7 @@ private fun SessionDetailExerciseRow(
                                         rep.linearRomCm?.let { String.format(java.util.Locale.US, "%.1f cm", it) },
                                     ).joinToString(" / ")
                                     val accel = rep.peakAccelerationMetersPerSecondSquared?.let {
-                                        String.format(java.util.Locale.US, "%.2f m/s²", it)
+                                        String.format(java.util.Locale.US, "%.2f m/s² dyn. residual", it)
                                     }
                                     val dur = rep.totalDurationMs?.let {
                                         String.format(java.util.Locale.US, "%.2fs", it / 1000.0)

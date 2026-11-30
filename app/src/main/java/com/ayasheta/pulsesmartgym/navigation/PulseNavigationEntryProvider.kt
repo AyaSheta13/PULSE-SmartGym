@@ -713,6 +713,7 @@ fun rememberPulseEntryProvider(
                     savedStateHandle = createSavedStateHandle(),
                     executionEnvironment = key.environment,
                     physicalMeasurementCoordinator = dataContainer.physicalMeasurementCoordinator,
+                    calibrationRepository = dataContainer.calibrationRepository,
                 )
             }
             com.ayasheta.pulsesmartgym.feature.session.execution.SetExecutionScreen(

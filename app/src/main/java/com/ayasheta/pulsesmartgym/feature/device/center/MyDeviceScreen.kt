@@ -36,6 +36,7 @@ import com.ayasheta.pulsesmartgym.core.designsystem.component.button.Button as P
 import com.ayasheta.pulsesmartgym.core.designsystem.theme.PulseTheme
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceConnectionState
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceProviderType
+import com.ayasheta.pulsesmartgym.core.model.device.ImuStreamState
 import com.ayasheta.pulsesmartgym.feature.device.DeviceUiState
 import com.ayasheta.pulsesmartgym.feature.device.DeviceViewModel
 import com.ayasheta.pulsesmartgym.feature.device.components.PulsePodIllustration
@@ -253,7 +254,7 @@ fun MyDeviceScreenContent(
                     StatusRow("Active Device", link.selectedDevice?.name ?: "—")
                     StatusRow(
                         "Connection Status",
-                        if (link.isSimulated) "Simulated Link Active" else "Connected",
+                        if (link.isSimulated) "Simulated Link Active" else "Connected (BLE GATT)",
                     )
                     if (link.capabilities.batteryTelemetry && link.batteryPercent != null) {
                         StatusRow(
@@ -262,20 +263,84 @@ fun MyDeviceScreenContent(
                             valueColor = Color(0xFF0A8F63),
                         )
                     }
+                    if (!link.isSimulated) {
+                        val diag = uiState.diagnostics
+                        val status = uiState.deviceStatus
+                        val imuHealthLabel = when {
+                            status == null || !diag.initialStatusValidated -> "Connected, waiting for sensor data"
+                            status.imuOk && !status.calMotionErr -> "IMU healthy"
+                            else -> "Sensor fault"
+                        }
+                        val imuHealthColor = when {
+                            status == null || !diag.initialStatusValidated -> Color(0xFFD97706)
+                            status.imuOk && !status.calMotionErr -> Color(0xFF0A8F63)
+                            else -> Color(0xFFDC2626)
+                        }
+                        StatusRow("IMU Health", imuHealthLabel, valueColor = imuHealthColor)
+
+                        val streamLabel = when (diag.streamState) {
+                            ImuStreamState.STREAMING -> if (diag.latestImuSample != null) "Streaming (100 Hz)" else "Waiting for sensor data"
+                            ImuStreamState.CALIBRATING -> "Calibrating"
+                            ImuStreamState.FAULT -> "Stream fault"
+                            else -> "Idle / Waiting"
+                        }
+                        val streamColor = when {
+                            diag.streamState == ImuStreamState.FAULT -> Color(0xFFDC2626)
+                            diag.streamState == ImuStreamState.STREAMING && diag.latestImuSample != null -> Color(0xFF0A8F63)
+                            else -> Color(0xFFD97706)
+                        }
+                        StatusRow("Sensor Stream", streamLabel, valueColor = streamColor)
+
+                        StatusRow(
+                            "Gyro Calibration",
+                            if (link.isCalibrated) "Stationary Gyro Calibrated" else "Firmware gyro cal required",
+                            valueColor = if (link.isCalibrated) Color(0xFF0A8F63) else Color(0xFFD97706),
+                        )
+                    }
                     StatusRow(
                         "Tracking Mode",
                         when {
                             link.isSimulated -> "Simulated Auto-Tracking Ready"
-                            link.capabilities.automaticRepEvents -> "Auto-Tracking Ready"
-                            else -> "Raw IMU Telemetry Only (Auto-Tracking Disabled in H2)"
+                            link.capabilities.automaticRepEvents -> "Curl & Squat Auto-Tracking Supported"
+                            else -> "Connected • Sensor Readiness Pending"
                         },
+                        valueColor = if (link.isSimulated || link.capabilities.automaticRepEvents) Color(0xFF0A8F63) else Color(0xFFD97706),
                     )
-                    if (!link.isSimulated && !link.capabilities.automaticRepEvents) {
-                        StatusRow(
-                            "Gyro Calibration",
-                            if (link.isCalibrated) "Stationary Gyro Calibrated" else "Uncalibrated (Calibrate in Diagnostics)",
-                            valueColor = if (link.isCalibrated) Color(0xFF0A8F63) else Color(0xFFD97706),
-                        )
+                }
+
+                if (!link.isSimulated) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White)
+                            .border(BorderStroke(1.dp, Color(0xFFE5DFD9)), RoundedCornerShape(14.dp))
+                            .clickable(onClick = onOpenCalibrationWorkflow)
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("button_open_calibration_workflow"),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            BasicText(
+                                text = "IMU Calibration & Placement",
+                                style = PulseTheme.typography.label.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = WorkoutPalette.TextPrimary,
+                                ),
+                            )
+                            BasicText(
+                                text = "Setup →",
+                                style = PulseTheme.typography.label.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = WorkoutPalette.PrimaryCoral,
+                                ),
+                            )
+                        }
                     }
                 }
 
@@ -283,7 +348,7 @@ fun MyDeviceScreenContent(
                     caption = if (link.isSimulated || link.capabilities.automaticRepEvents) {
                         "Start Workout with Auto-Tracking"
                     } else {
-                        "Start Manual Workout"
+                        "Start Workout"
                     },
                     onClick = onStartWorkoutWithAutoTracking,
                     modifier = Modifier
@@ -333,7 +398,11 @@ fun MyDeviceScreenContent(
                         ),
                     )
                     BasicText(
-                        text = "Pair your PULSE smart pod to demonstrate automatic repetition tracking and simulated rest intervals. Physical ESP32 hardware support will connect when firmware is finalized.",
+                        text = if (uiState.activeProviderType == DeviceProviderType.REAL_BLE) {
+                            "Pair your PULSE-IMU-01 smart pod over Bluetooth LE for automatic Curl & Squat repetition tracking, live motion metrics, and guided sensor calibration."
+                        } else {
+                            "Use the Demo Simulator to preview automatic repetition tracking, live motion charts, and rest intervals without physical hardware."
+                        },
                         style = PulseTheme.typography.contentPrimary.copy(
                             fontSize = 14.sp,
                             lineHeight = 20.sp,
@@ -409,42 +478,6 @@ fun MyDeviceScreenContent(
                             color = Color(0xFF6B6763),
                         ),
                     )
-                }
-
-                if (uiState.activeProviderType == DeviceProviderType.REAL_BLE) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White)
-                            .border(BorderStroke(1.dp, Color(0xFFE5DFD9)), RoundedCornerShape(14.dp))
-                            .clickable(onClick = onOpenCalibrationWorkflow)
-                            .padding(horizontal = 16.dp, vertical = 14.dp)
-                            .testTag("button_open_calibration_workflow"),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            BasicText(
-                                text = "IMU Calibration & Placement",
-                                style = PulseTheme.typography.label.copy(
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = WorkoutPalette.TextPrimary,
-                                ),
-                            )
-                            BasicText(
-                                text = "Setup →",
-                                style = PulseTheme.typography.label.copy(
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = WorkoutPalette.PrimaryCoral,
-                                ),
-                            )
-                        }
-                    }
                 }
 
                 if (showDeveloperDiagnostics) {

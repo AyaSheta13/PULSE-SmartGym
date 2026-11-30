@@ -198,7 +198,7 @@ Run full verification suite:
 | `:core:data:testDebugUnitTest` (JVM unit) | 46 | 0 | 0 | 0 | **PASS** |
 | `:app:testDebugUnitTest` (JVM unit) | 75 | 0 | 0 | 0 | **PASS** |
 | `:core:data:connectedDebugAndroidTest` (Room v1–v7 + Migrations) | 38 | 0 | 0 | 0 | **PASS** |
-| `:app:connectedDebugAndroidTest` (Compose UI + Curl/Squat/Calibrate BLE E2E) | 79 | 0 | 0 | 0 | **PASS** |
+| `:app:connectedDebugAndroidTest` (Compose UI + Curl/Squat/Calibrate BLE E2E + H8-A Matrix) | 86 | 0 | 0 | 0 | **PASS** |
 | `tools/test_analyze_h2_capture.py` (Python analyzer) | 1 | 0 | 0 | 0 | **PASS** |
 
 - **Android Lint (`:app:lintDebug`) & Builds (`:app:assembleDebug`, `:app:assembleRelease`)**: **PASS**
@@ -207,6 +207,6 @@ Run full verification suite:
 
 ## 13. Current Project Status & Known Limitations
 
-- **H7.1 Cumulative Audit, Hardening & Team-Test APK**: **COMPLETE** (`app/build/outputs/apk/debug/app-debug.apk` verified on `emulator-5554`; **257/257** automated tests passing)
+- **H8-A Final Device UI Integration, Reactive Verification & Team-Test APK**: **VERIFIED (PRE-MERGE)** (`app/build/outputs/apk/debug/app-debug.apk` verified on `emulator-5554`; **264/264** automated tests passing; see [docs/H8_A_PRE_MERGE_ACCEPTANCE.md](docs/H8_A_PRE_MERGE_ACCEPTANCE.md))
 - **Physical Hardware Validation (H0-P / H2-P / H6)**: **DEFERRED** until hardware-team handoff
-- **Known Limitations**: See [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) and [docs/H7_1_CUMULATIVE_AUDIT_REPORT.md](docs/H7_1_CUMULATIVE_AUDIT_REPORT.md).
+- **Known Limitations**: See [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) and [docs/H8_A_PRE_MERGE_ACCEPTANCE.md](docs/H8_A_PRE_MERGE_ACCEPTANCE.md).

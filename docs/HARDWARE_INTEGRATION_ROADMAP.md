@@ -364,8 +364,8 @@ Read `PULSE_ANTIGRAVITY_HANDOFF.md` and this revised roadmap completely; fetch a
 | H3 algorithm parity | Pending | Next after H2-S corrections/review |
 | H4 profiles/calibration | Pending | Fixture-based calibration/placement acceptance |
 | H5 UI/persistence | Pending | End-to-end raw fixture → metrics → Room |
-| H7 candidate | Pending | Full software regression, installable APK |
-| H8-A handoff/main | Pending | Review and approved merge |
+| H7 candidate | Complete | Full software regression, installable APK |
+| H8-A handoff/main | Verified (Pre-Merge) | Software, Device UI, Squat E2E, Visual QA & APK verified; awaiting independent merge approval |
 | H0-P firmware/nRF | Deferred | Hardware team verifies exact flashed firmware |
 | H2-P physical raw | Deferred | Real phone capture and soak |
 | H6 physical accuracy | Deferred | Controlled human trials with reference |

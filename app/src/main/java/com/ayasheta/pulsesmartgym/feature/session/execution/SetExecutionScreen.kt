@@ -138,7 +138,9 @@ fun SetExecutionScreen(
         onSimulatePartialRep = viewModel::simulatePartialRep,
         onSimulateDrop = viewModel::simulateConnectionDrop,
         onReconnectDevice = viewModel::reconnectDevice,
+        onRetryTrackingAfterPause = viewModel::retryTrackingAfterPause,
         onContinueManually = viewModel::continueManually,
+        onConfirmSaveRetainedReps = viewModel::confirmSaveRetainedReps,
         onOpenCalibrationClick = onOpenCalibrationClick,
         onRequestEndEarly = viewModel::requestEndEarly,
         onDismissEndEarly = viewModel::dismissEndEarly,
@@ -162,7 +164,9 @@ fun SetExecutionScreenContent(
     onSimulatePartialRep: () -> Unit = {},
     onSimulateDrop: () -> Unit = {},
     onReconnectDevice: () -> Unit = {},
+    onRetryTrackingAfterPause: () -> Unit = {},
     onContinueManually: () -> Unit = {},
+    onConfirmSaveRetainedReps: () -> Unit = {},
     onOpenCalibrationClick: (String) -> Unit = {},
     onRequestEndEarly: () -> Unit = {},
     onDismissEndEarly: () -> Unit = {},
@@ -366,7 +370,67 @@ fun SetExecutionScreenContent(
                             isFallbackManual = uiState.isFallbackManual,
                             isSimulated = uiState.isTelemetrySimulated,
                             liveMotionChartState = uiState.liveMotionChartState,
+                            phase = uiState.phase,
                         )
+
+                        if (uiState.phase == SetExecutionPhase.TrackingPaused) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0xFFFFF8EC))
+                                    .border(1.dp, Color(0xFFFCD34D), RoundedCornerShape(16.dp))
+                                    .padding(14.dp)
+                                    .testTag("set_execution_tracking_paused_card"),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                BasicText(
+                                    text = "Sensor Tracking Paused",
+                                    style = PulseTheme.typography.cardTitle.copy(
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF92400E),
+                                    ),
+                                )
+                                BasicText(
+                                    text = uiState.trackingPausedReason
+                                        ?: "Sensor stream paused while BLE remained connected. Retry tracking or continue manually.",
+                                    style = PulseTheme.typography.contentPrimary.copy(
+                                        fontSize = 13.sp,
+                                        color = Color(0xFF78350F),
+                                    ),
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    SimActionChip(
+                                        label = "Retry Tracking",
+                                        onClick = onRetryTrackingAfterPause,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("button_retry_tracking_after_pause"),
+                                    )
+                                    val calExId = uiState.needsCalibrationForExerciseId
+                                    if (calExId != null) {
+                                        SimActionChip(
+                                            label = "Recalibrate",
+                                            onClick = { onOpenCalibrationClick(calExId) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("button_recalibrate_after_pause"),
+                                        )
+                                    }
+                                    SimActionChip(
+                                        label = "Continue Manually",
+                                        onClick = onContinueManually,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("button_continue_manually_after_pause"),
+                                    )
+                                }
+                            }
+                        }
 
                         if (uiState.showSimulateButtons) {
                             Row(
@@ -432,6 +496,16 @@ fun SetExecutionScreenContent(
                                 .height(54.dp)
                                 .testTag("button_set_execution_primary"),
                         )
+
+                        if (uiState.unresolvedFinalizationLoss && uiState.phase == SetExecutionPhase.RecoverableError) {
+                            SimActionChip(
+                                label = "Save Retained Reps (${uiState.totalDisplayedReps})",
+                                onClick = onConfirmSaveRetainedReps,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("button_confirm_save_retained_reps"),
+                            )
+                        }
 
                         Row(
                             modifier = Modifier

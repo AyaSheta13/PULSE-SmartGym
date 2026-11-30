@@ -145,8 +145,8 @@ class H1PulseImuDiagnosticsUiTest {
                 )
             }
         }
-        composeRule.onNodeWithText("Raw IMU Telemetry Only (Auto-Tracking Disabled in H2)").assertIsDisplayed()
-        composeRule.onNodeWithText("Start Manual Workout").assertIsDisplayed()
+        composeRule.onNodeWithText("Connected • Sensor Readiness Pending").assertIsDisplayed()
+        composeRule.onNodeWithText("Start Workout").assertIsDisplayed()
     }
 
     @Test

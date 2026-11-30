@@ -21,4 +21,8 @@
 3. **H6:** Run human-trial accuracy validation for `ex_bicep_curl` (forearm) and `ex_back_squat` (thigh) against video/goniometer ground truth.
 4. Report any protocol or accuracy discrepancies using `docs/HARDWARE_ISSUE_REPORT_TEMPLATE.md`.
 
-See `docs/PHYSICAL_HARDWARE_TESTING_GUIDE.md` and `docs/H7_APK_DELIVERY_REPORT.md` for installation and step-by-step test procedures.
+See `docs/PHYSICAL_HARDWARE_TESTING_GUIDE.md` and `docs/H8_A_APK_DELIVERY_REPORT.md` for installation and step-by-step test procedures.
+
+## 3. H8-A Pre-Merge Verification Summary
+- Removed all simulator-only text leaks from `REAL_BLE` paths in `DeviceDiscoveryScreen` and `MyDeviceScreen`, and moved the `IMU Calibration & Placement` CTA into the connected physical branch.
+- Verified reactive Squat (`ex_back_squat`) calibration-to-workout E2E, runtime `TrackingPaused` recovery while BLE stays `CONNECTED`, reactive calibration readiness, and `Dyn. Accel Residual` labeling consistency.

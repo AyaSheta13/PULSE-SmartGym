@@ -384,6 +384,8 @@ class PhysicalMeasurementCoordinator(
         exerciseId: String,
         sourceExerciseId: String,
         setIndex: Int,
+        consumerId: String? = null,
+        onDelivery: (suspend (DeviceRepEvent) -> DeliveryTerminalOutcome)? = null,
     ): StartWindowResult = mutex.withLock {
         val readiness = resolveReadiness(ownerId, sourceExerciseId)
         if (readiness !is PhysicalReadinessResult.Ready) {
@@ -461,6 +463,20 @@ class PhysicalMeasurementCoordinator(
             calibrationRevision = activeCal.calibrationRevision,
         )
 
+        if (consumerId != null && onDelivery != null) {
+            registerWorkoutConsumer(
+                binding = WorkoutConsumerBinding(
+                    consumerId = consumerId,
+                    ownerId = ownerId,
+                    sessionId = sessionId,
+                    exerciseId = exerciseId,
+                    setIndex = setIndex,
+                    windowId = newWindowId,
+                ),
+                onDelivery = onDelivery,
+            )
+        }
+
         pipelineAdapter.configureAndStartWindow(
             config = config,
             calibration = calState,
@@ -485,6 +501,8 @@ class PhysicalMeasurementCoordinator(
         sourceExerciseId: String,
         setIndex: Int,
         timeoutMs: Long = 10_000L,
+        consumerId: String? = null,
+        onDelivery: (suspend (DeviceRepEvent) -> DeliveryTerminalOutcome)? = null,
     ): ReconnectWindowResult {
         val readyOrCal = withTimeoutOrNull(timeoutMs) {
             combine(
@@ -509,7 +527,7 @@ class PhysicalMeasurementCoordinator(
 
         return when (readyOrCal) {
             is PhysicalReadinessResult.Ready -> {
-                when (val started = startSetWindow(ownerId, sessionId, exerciseId, sourceExerciseId, setIndex)) {
+                when (val started = startSetWindow(ownerId, sessionId, exerciseId, sourceExerciseId, setIndex, consumerId, onDelivery)) {
                     is StartWindowResult.Started -> ReconnectWindowResult.Started(started.context)
                     is StartWindowResult.Failed -> ReconnectWindowResult.Failed(started.reason)
                 }
@@ -574,7 +592,6 @@ class PhysicalMeasurementCoordinator(
         val didSuspend = mutex.withLock {
             val current = _activeContext.value ?: return@withLock false
             if (current.windowId != windowId) return@withLock false
-            healthMonitorJob?.cancel()
             healthMonitorJob = null
             chartJob?.cancel()
             chartJob = null

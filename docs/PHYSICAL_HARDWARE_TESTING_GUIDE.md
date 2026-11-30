@@ -50,6 +50,9 @@ Use this 14-stage checklist when connecting the physical ESP32 (`PULSE-IMU-01`) 
 ## Stage 12: Room v7 Database Persistence & Provenance
 - **Expected Result**: Force-closing and relaunching preserves `PerformedSetEntity` and `RepRecordEntity` rows with `trackingWindowId`, `profileId`, `profileVersion`, `calibrationRevision`, `streamEpoch`, and `metricDefinition`.
 
+## Stage 13: H8-A Runtime Health Suspension & Recovery
+- **Expected Result**: If the IMU reports a hardware fault or stream stall while BLE remains `CONNECTED`, `PulseBluetoothChip` stays `CONNECTED`, `SetExecutionScreen` enters `Sensor Tracking Paused` with `Retry Tracking` and `Continue Manually`, and `LivePerformanceWaveformCard` displays `Tracking Paused`.
+
 ## Stage 13: History & Analytics Verification
 - **Expected Result**: `TrainingProgressScreen` reflects `SENSOR_TELEMETRY` sessions and excludes `SIMULATED_TELEMETRY`.
 

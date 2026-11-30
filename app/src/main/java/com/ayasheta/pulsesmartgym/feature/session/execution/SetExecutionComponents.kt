@@ -439,7 +439,7 @@ internal fun UnifiedRepAndWeightCard(
 private enum class PlottedSignalKind(val unit: String, val label: String) {
     LINEAR_ROM("cm", "Linear ROM (cm)"),
     ANGULAR_ROM("°", "Angular ROM (°)"),
-    PEAK_ACCEL("m/s²", "Peak Acceleration (m/s²)"),
+    PEAK_ACCEL("m/s²", "Dyn. Accel Residual (m/s²)"),
     REP_DURATION("s", "Rep Duration (s)"),
 }
 
@@ -453,11 +453,14 @@ internal fun LivePerformanceWaveformCard(
     isSimulated: Boolean,
     liveMotionChartState: com.ayasheta.pulsesmartgym.core.data.motion.LiveMotionChartState =
         com.ayasheta.pulsesmartgym.core.data.motion.LiveMotionChartState(),
+    phase: SetExecutionPhase = SetExecutionPhase.Ready,
     modifier: Modifier = Modifier,
 ) {
     var showSignalInfo by rememberSaveable { mutableStateOf(false) }
 
     val isLiveTimeSeries = liveMotionChartState.isPhysicalLiveActive && liveMotionChartState.points.size >= 2
+    val isLiveFirstPoint = liveMotionChartState.isPhysicalLiveActive && liveMotionChartState.points.size == 1
+    val isLiveWaiting = liveMotionChartState.isPhysicalLiveActive && liveMotionChartState.points.isEmpty()
 
     val signalKind = remember(repRecords, isLiveTimeSeries) {
         when {
@@ -492,8 +495,12 @@ internal fun LivePerformanceWaveformCard(
     val validValues = remember(seriesValues) { seriesValues.filterNotNull() }
     val hasMeasuredData = validValues.isNotEmpty()
     val statusBadgeText = when {
+        phase == SetExecutionPhase.ConnectionLost -> "BLE Disconnected"
+        phase == SetExecutionPhase.TrackingPaused -> "Tracking Paused"
         isLiveTimeSeries && repRecords.isNotEmpty() -> "Rep #${repRecords.size} • Live"
         isLiveTimeSeries -> liveMotionChartState.statusLabel
+        isLiveFirstPoint -> "1st Sample • Live"
+        isLiveWaiting -> "Waiting for IMU"
         hasMeasuredData && isSimulated -> "Rep #${repRecords.size} • Sim"
         hasMeasuredData -> "Rep #${repRecords.size}"
         isFallbackManual || (!isDeviceAssisted && isStarted) -> "Manual • No telemetry"
