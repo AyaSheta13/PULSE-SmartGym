@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ayasheta.pulsesmartgym.core.data.motion.CalibrationQualityValidator
 import com.ayasheta.pulsesmartgym.core.data.motion.PhysicalMeasurementCoordinator
+import com.ayasheta.pulsesmartgym.core.data.motion.PulseMotionProcessingEngine
+import com.ayasheta.pulsesmartgym.core.model.motion.MotionProcessingConfig
 import com.ayasheta.pulsesmartgym.core.model.device.CalibrationPhase
 import com.ayasheta.pulsesmartgym.core.model.device.CommandStatusSnapshot
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceConnectionState
@@ -17,10 +19,12 @@ import com.ayasheta.pulsesmartgym.core.model.device.PulseImuCommand
 import com.ayasheta.pulsesmartgym.core.model.motion.CalibrationQualityConfig
 import com.ayasheta.pulsesmartgym.core.model.motion.CalibrationQualityReport
 import com.ayasheta.pulsesmartgym.core.model.motion.CalibrationWorkflowStage
+import com.ayasheta.pulsesmartgym.core.model.motion.MotionCalibrationState
 import com.ayasheta.pulsesmartgym.core.model.motion.MountingOrientation
 import com.ayasheta.pulsesmartgym.core.model.motion.PhysicalImuExerciseCatalog
 import com.ayasheta.pulsesmartgym.core.model.motion.PhysicalImuExerciseEntry
 import com.ayasheta.pulsesmartgym.core.model.motion.ScopedCalibrationRecord
+import com.ayasheta.pulsesmartgym.core.model.motion.SensorCoordinateTransform
 import com.ayasheta.pulsesmartgym.core.model.motion.SensorPlacement
 import com.ayasheta.pulsesmartgym.core.model.motion.StationaryBaselineResult
 import com.ayasheta.pulsesmartgym.core.model.profile.AuthState
@@ -40,7 +44,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 data class CalibrationWorkflowUiState(
-    val stage: CalibrationWorkflowStage = CalibrationWorkflowStage.CHOOSE_EXERCISE,
+    val stage: CalibrationWorkflowStage = CalibrationWorkflowStage.ATTACH_SENSOR,
     val supportedExercises: List<PhysicalImuExerciseEntry> = PhysicalImuExerciseCatalog.supportedEntries(),
     val readyExercises: List<PhysicalImuExerciseEntry> = PhysicalImuExerciseCatalog.readyEntries(),
     val candidateExercises: List<PhysicalImuExerciseEntry> = PhysicalImuExerciseCatalog.candidateEntries(),
@@ -55,13 +59,24 @@ data class CalibrationWorkflowUiState(
     val commandStatus: CommandStatusSnapshot = CommandStatusSnapshot(),
     val firmwareCalibrationPhase: CalibrationPhase = CalibrationPhase.UNKNOWN,
     val firmwareCalError: String? = null,
+    val isCalibratingHoldStill: Boolean = false,
+    val holdStillStatusText: String = "Keep the sensor still to zero and capture your starting posture.",
+    val holdStillError: String? = null,
     val isCapturingBaseline: Boolean = false,
     val capturedSamples: Int = 0,
     val targetSamples: Int = 100,
     val qualityReport: CalibrationQualityReport? = null,
     val baselineResult: StationaryBaselineResult? = null,
     val savedRecord: ScopedCalibrationRecord? = null,
+    val isCheckingMotion: Boolean = false,
+    val motionCheckPassed: Boolean = false,
+    val motionCheckProgressText: String = "Perform 1 controlled practice repetition to verify tracking.",
+    val motionCheckPeakExcursion: Float = 0f,
+    val motionCheckUnit: String = "deg",
+    val motionCheckInvertedDetected: Boolean = false,
+    val motionCheckFailureReason: String? = null,
     val isReadyForMeasurement: Boolean = false,
+    val isLockedToWorkoutExercise: Boolean = false,
 ) {
     val selectedEntry: PhysicalImuExerciseEntry?
         get() = PhysicalImuExerciseCatalog.findEntry(selectedExerciseId)
@@ -76,6 +91,7 @@ class CalibrationWorkflowViewModel(
     private val noDataTimeoutMs: Long = 3_000L,
     private val maxCaptureTimeoutMs: Long = 15_000L,
     private val physicalMeasurementCoordinator: PhysicalMeasurementCoordinator? = null,
+    private val lockExerciseSelection: Boolean = false,
 ) : ViewModel() {
 
     private data class FrozenCaptureContext(
@@ -98,11 +114,13 @@ class CalibrationWorkflowViewModel(
         CalibrationWorkflowUiState(
             selectedExerciseId = resolvedInitialExercise,
             targetSamples = qualityConfig.productionCaptureSamples,
+            isLockedToWorkoutExercise = lockExerciseSelection,
         ),
     )
     val uiState: StateFlow<CalibrationWorkflowUiState> = _uiState.asStateFlow()
 
     private var captureJob: Job? = null
+    private var motionCheckJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -117,10 +135,12 @@ class CalibrationWorkflowViewModel(
 
                 if (!physicalConnected || !imuOk) {
                     captureJob?.cancel()
+                    motionCheckJob?.cancel()
+        physicalMeasurementCoordinator?.invalidateRuntimePlacementConfirmation()
                 }
 
                 _uiState.update { cur ->
-                    val disconnectError = if (!physicalConnected && cur.stage != CalibrationWorkflowStage.CHOOSE_EXERCISE) {
+                    val disconnectError = if (!physicalConnected && cur.stage != CalibrationWorkflowStage.ATTACH_SENSOR) {
                         "Sensor connection lost during ${cur.stage.label}. Reconnect to continue."
                     } else {
                         cur.readinessError
@@ -188,32 +208,42 @@ class CalibrationWorkflowViewModel(
     }
 
     fun selectExercise(exerciseId: String) {
-        cancelBaselineCapture()
+        cancelAllCalibrationJobs()
         _uiState.update {
             it.copy(
                 selectedExerciseId = exerciseId,
                 qualityReport = null,
                 baselineResult = null,
                 savedRecord = null,
+                holdStillError = null,
+                motionCheckPassed = false,
+                motionCheckFailureReason = null,
+                motionCheckPeakExcursion = 0f,
+                motionCheckInvertedDetected = false,
                 isReadyForMeasurement = false,
             )
         }
     }
 
     fun selectMountingOrientation(orientation: MountingOrientation) {
-        cancelBaselineCapture()
+        cancelAllCalibrationJobs()
         _uiState.update {
             it.copy(
                 selectedMountingOrientation = orientation,
                 qualityReport = null,
                 baselineResult = null,
                 savedRecord = null,
+                holdStillError = null,
+                motionCheckPassed = false,
+                motionCheckFailureReason = null,
+                motionCheckPeakExcursion = 0f,
+                motionCheckInvertedDetected = false,
                 isReadyForMeasurement = false,
             )
         }
     }
 
-    fun proceedFromReadiness() {
+    fun proceedToHoldStill() {
         val state = _uiState.value
         val entry = state.selectedEntry
         val error = when {
@@ -231,72 +261,35 @@ class CalibrationWorkflowViewModel(
         _uiState.update {
             it.copy(
                 readinessError = null,
-                stage = CalibrationWorkflowStage.MOUNT_SENSOR,
+                holdStillError = null,
+                stage = CalibrationWorkflowStage.HOLD_STILL,
             )
         }
+        startHoldStillCalibration()
     }
 
-    fun proceedToOrientation() {
-        _uiState.update {
-            it.copy(stage = CalibrationWorkflowStage.CHOOSE_ORIENTATION)
-        }
-    }
-
-    fun proceedToFirmwareCalibration() {
-        _uiState.update {
-            it.copy(
-                stage = CalibrationWorkflowStage.FIRMWARE_CALIBRATION,
-                firmwareCalError = null,
-            )
-        }
-    }
-
-    fun triggerFirmwareGyroCal() {
-        _uiState.update { it.copy(firmwareCalError = null, isReadyForMeasurement = false) }
-        viewModelScope.launch {
-            when (val res = deviceRepository.sendCommand(PulseImuCommand.CAL)) {
-                is DeviceOperationResult.Failure -> {
-                    _uiState.update {
-                        it.copy(firmwareCalError = res.message ?: "Failed to send CAL command.")
-                    }
-                }
-                DeviceOperationResult.Success -> Unit
-            }
-        }
-    }
-
-    fun proceedToBaselineCapture() {
-        val state = _uiState.value
-        if (state.firmwareCalibrationPhase != CalibrationPhase.CALIBRATED) {
-            _uiState.update {
-                it.copy(firmwareCalError = "Tap Calibrate Sensor and wait for it to finish before continuing.")
-            }
-            return
-        }
-        _uiState.update {
-            it.copy(
-                stage = CalibrationWorkflowStage.BASELINE_CAPTURE,
-                capturedSamples = 0,
-                qualityReport = null,
-                baselineResult = null,
-            )
-        }
-    }
-
-    fun startBaselineCapture() {
+    fun startHoldStillCalibration() {
+        if (captureJob?.isActive == true || _uiState.value.isCalibratingHoldStill) return
         val entry = _uiState.value.selectedEntry
         val profile = entry?.profile ?: return
         val orientation = _uiState.value.selectedMountingOrientation
         val target = qualityConfig.productionCaptureSamples
 
-        captureJob?.cancel()
+        motionCheckJob?.cancel()
+        physicalMeasurementCoordinator?.invalidateRuntimePlacementConfirmation()
         _uiState.update {
             it.copy(
+                isCalibratingHoldStill = true,
                 isCapturingBaseline = true,
+                holdStillError = null,
+                firmwareCalError = null,
+                holdStillStatusText = "Zeroing sensor — keep the pod completely still...",
                 capturedSamples = 0,
                 qualityReport = null,
                 baselineResult = null,
                 savedRecord = null,
+                motionCheckPassed = false,
+                motionCheckFailureReason = null,
                 isReadyForMeasurement = false,
             )
         }
@@ -309,8 +302,61 @@ class CalibrationWorkflowViewModel(
             val statusSnapshot = deviceRepository.deviceStatus.value
 
             if (ownerId == null || deviceId == null || statusSnapshot == null || !statusSnapshot.imuOk) {
-                failCapture("Missing authenticated owner, connected device ID, or healthy IMU status.")
+                failHoldStill("Missing authenticated owner, connected device, or healthy sensor status.")
                 return@launch
+            }
+
+            // Step 2a: Coordinate firmware gyro zeroing if not already calibrated
+            if (deviceRepository.diagnostics.value.calibrationPhase != CalibrationPhase.CALIBRATED) {
+                val prevPhase = deviceRepository.diagnostics.value.calibrationPhase
+                var calSendError: String? = null
+                val sendJob = launch {
+                    when (val res = deviceRepository.sendCommand(PulseImuCommand.CAL)) {
+                        is DeviceOperationResult.Failure -> {
+                            calSendError = res.message ?: "Failed to send sensor zeroing command."
+                        }
+                        DeviceOperationResult.Success -> Unit
+                    }
+                }
+                var sawFreshCycle = prevPhase != CalibrationPhase.MOTION_REJECTED &&
+                    prevPhase != CalibrationPhase.FAILED &&
+                    prevPhase != CalibrationPhase.TIMED_OUT
+                val diagDone = withTimeoutOrNull(6_500L) {
+                    deviceRepository.diagnostics.first {
+                        if (calSendError != null) return@first true
+                        if (it.calibrationPhase == CalibrationPhase.CALIBRATING ||
+                            it.calibrationPhase == CalibrationPhase.UNKNOWN
+                        ) {
+                            sawFreshCycle = true
+                        }
+                        it.calibrationPhase == CalibrationPhase.CALIBRATED ||
+                            (sawFreshCycle && (
+                                it.calibrationPhase == CalibrationPhase.MOTION_REJECTED ||
+                                    it.calibrationPhase == CalibrationPhase.FAILED ||
+                                    it.calibrationPhase == CalibrationPhase.TIMED_OUT
+                                ))
+                    }
+                }
+                if (calSendError != null) {
+                    sendJob.cancel()
+                    failHoldStill(calSendError!!)
+                    return@launch
+                }
+                if (diagDone == null || diagDone.calibrationPhase != CalibrationPhase.CALIBRATED) {
+                    sendJob.cancel()
+                    val reason = when (diagDone?.calibrationPhase) {
+                        CalibrationPhase.MOTION_REJECTED -> "Sensor moved during zeroing. Keep it completely still and try again."
+                        CalibrationPhase.TIMED_OUT -> "Sensor zeroing timed out. Keep still and try again."
+                        CalibrationPhase.FAILED -> "Sensor zeroing failed. Check sensor connection and try again."
+                        else -> "Timed out waiting for sensor zeroing."
+                    }
+                    failHoldStill(reason)
+                    return@launch
+                }
+            }
+
+            _uiState.update {
+                it.copy(holdStillStatusText = "Hold still — capturing starting posture...")
             }
 
             val frozen = FrozenCaptureContext(
@@ -334,13 +380,13 @@ class CalibrationWorkflowViewModel(
                         deviceRepository.measurementInputs
                             .takeWhile { nextInput ->
                                 if (nextInput.connectionGeneration != frozen.connectionGeneration) {
-                                    failureReason = "Connection generation changed during baseline capture."
+                                    failureReason = "Connection changed during baseline capture."
                                     false
                                 } else {
                                     when (nextInput) {
                                         is ImuMeasurementInput.Discontinuity -> {
                                             if (buffer.isNotEmpty()) {
-                                                failureReason = "Stream discontinuity during capture: ${nextInput.event.reason}"
+                                                failureReason = "Stream interrupted during baseline: ${nextInput.event.reason}"
                                                 false
                                             } else {
                                                 true
@@ -348,8 +394,11 @@ class CalibrationWorkflowViewModel(
                                         }
                                         is ImuMeasurementInput.Sample -> {
                                             lastSampleAtMs = System.currentTimeMillis()
-                                            buffer.add(nextInput.sample)
-                                            _uiState.update { cur -> cur.copy(capturedSamples = buffer.size) }
+                                            val q = nextInput.sample.quality
+                                            if (!q.conservativeTransition && !q.calibrating && !q.rawMode) {
+                                                buffer.add(nextInput.sample)
+                                                _uiState.update { cur -> cur.copy(capturedSamples = buffer.size) }
+                                            }
                                             buffer.size < target
                                         }
                                     }
@@ -374,16 +423,15 @@ class CalibrationWorkflowViewModel(
             }
 
             if (failureReason != null) {
-                failCapture(failureReason!!, buffer)
+                failHoldStill(failureReason!!, buffer)
                 return@launch
             }
             if (completed == null) {
-                failCapture("Baseline capture timed out after ${maxCaptureTimeoutMs / 1000}s.", buffer)
+                failHoldStill("Baseline capture timed out after ${maxCaptureTimeoutMs / 1000}s.", buffer)
                 return@launch
             }
             if (!completed) return@launch
 
-            // Revalidate frozen context and live readiness immediately before saving
             val liveAuth = (authRepository.observeAuthState().first() as? AuthState.Authenticated)?.user?.id
             val liveLink = deviceRepository.linkState.value
             val liveStatus = deviceRepository.deviceStatus.value
@@ -395,7 +443,7 @@ class CalibrationWorkflowViewModel(
                 liveStatus?.imuOk != true ||
                 liveDiag.calibrationPhase != CalibrationPhase.CALIBRATED
             ) {
-                failCapture("Device, owner, or firmware calibration state changed before saving.", buffer)
+                failHoldStill("Device, owner, or sensor state changed before saving.", buffer)
                 return@launch
             }
 
@@ -408,29 +456,189 @@ class CalibrationWorkflowViewModel(
                 config = qualityConfig,
             )
 
-            var persisted: ScopedCalibrationRecord? = null
-            var persistenceError: String? = null
-            if (result.isValid) {
-                val record = ScopedCalibrationRecord(
-                    ownerId = frozen.ownerId,
-                    deviceId = frozen.deviceId,
-                    firmwareSignature = frozen.firmwareSignature,
-                    exerciseId = frozen.exerciseId,
-                    profileId = frozen.profileId,
-                    profileVersion = frozen.profileVersion,
-                    placement = frozen.placement,
-                    mountingOrientation = frozen.mountingOrientation,
-                    gyroBiasXDps = result.calibrationState.gyroBiasXDps,
-                    gyroBiasYDps = result.calibrationState.gyroBiasYDps,
-                    gyroBiasZDps = result.calibrationState.gyroBiasZDps,
-                    referenceRollDeg = result.coordinateTransform.referenceRollDeg,
-                    referencePitchDeg = result.coordinateTransform.referencePitchDeg,
-                    confidence = result.report.confidence,
-                    calibrationRevision = rev,
-                    calibratedAtEpochMs = rev,
+            if (!result.isValid) {
+                val issueMsg = result.report.issues.firstOrNull()
+                    ?: "Baseline quality check failed. Hold completely still and try again."
+                _uiState.update {
+                    it.copy(
+                        isCalibratingHoldStill = false,
+                        isCapturingBaseline = false,
+                        qualityReport = result.report,
+                        baselineResult = result,
+                        holdStillError = issueMsg,
+                    )
+                }
+                return@launch
+            }
+
+            val record = ScopedCalibrationRecord(
+                ownerId = frozen.ownerId,
+                deviceId = frozen.deviceId,
+                firmwareSignature = frozen.firmwareSignature,
+                exerciseId = frozen.exerciseId,
+                profileId = frozen.profileId,
+                profileVersion = frozen.profileVersion,
+                placement = frozen.placement,
+                mountingOrientation = frozen.mountingOrientation,
+                gyroBiasXDps = result.calibrationState.gyroBiasXDps,
+                gyroBiasYDps = result.calibrationState.gyroBiasYDps,
+                gyroBiasZDps = result.calibrationState.gyroBiasZDps,
+                referenceRollDeg = result.coordinateTransform.referenceRollDeg,
+                referencePitchDeg = result.coordinateTransform.referencePitchDeg,
+                confidence = result.report.confidence,
+                calibrationRevision = rev,
+                calibratedAtEpochMs = rev,
+            )
+
+            try {
+                calibrationRepository.saveValidCalibration(record)
+            } catch (t: Throwable) {
+                failHoldStill("Failed to save calibration: ${t.message}", buffer)
+                return@launch
+            }
+
+            _uiState.update {
+                it.copy(
+                    isCalibratingHoldStill = false,
+                    isCapturingBaseline = false,
+                    qualityReport = result.report,
+                    baselineResult = result,
+                    savedRecord = record,
+                    holdStillError = null,
+                    stage = CalibrationWorkflowStage.MOTION_CHECK,
                 )
-                try {
-                    calibrationRepository.saveValidCalibration(record)
+            }
+            startMotionCheck()
+        }
+    }
+
+    fun startMotionCheck() {
+        val state = _uiState.value
+        val entry = state.selectedEntry ?: return
+        val profile = entry.profile ?: return
+        val record = state.savedRecord ?: return
+        val link = deviceRepository.linkState.value
+
+        motionCheckJob?.cancel()
+        physicalMeasurementCoordinator?.invalidateRuntimePlacementConfirmation()
+        _uiState.update {
+            it.copy(
+                isCheckingMotion = true,
+                motionCheckPassed = false,
+                motionCheckFailureReason = null,
+                motionCheckPeakExcursion = 0f,
+                motionCheckInvertedDetected = false,
+                motionCheckProgressText = "Perform 1 controlled practice rep of ${entry.exerciseName}...",
+                isReadyForMeasurement = false,
+            )
+        }
+
+        motionCheckJob = viewModelScope.launch {
+            val engine = PulseMotionProcessingEngine()
+            val config = MotionProcessingConfig.forProfile(
+                profile = profile,
+                coordinateTransform = SensorCoordinateTransform(
+                    placement = record.placement,
+                    mountingOrientation = record.mountingOrientation,
+                    referenceRollDeg = record.referenceRollDeg,
+                    referencePitchDeg = record.referencePitchDeg,
+                    applyReferenceZeroing = true,
+                ),
+                configRevision = record.calibrationRevision,
+            )
+            val calState = MotionCalibrationState(
+                gyroBiasXDps = record.gyroBiasXDps,
+                gyroBiasYDps = record.gyroBiasYDps,
+                gyroBiasZDps = record.gyroBiasZDps,
+                isGyroCalibrated = true,
+                isOrientationCalibrated = true,
+                calibrationRevision = record.calibrationRevision,
+            )
+            engine.configure(config, calState)
+            val streamEpoch = deviceRepository.diagnostics.value.latestImuSample?.streamEpoch ?: 0L
+            engine.startWindow(
+                connectionGeneration = link.connectionGeneration,
+                streamEpoch = streamEpoch,
+                windowId = "cal_motion_check_${record.calibrationRevision}",
+            )
+
+            var passed = false
+            var failReason: String? = null
+            var invertedSamples = 0
+            val checkTimeoutMs = 20_000L
+
+            withTimeoutOrNull(checkTimeoutMs) {
+                deviceRepository.measurementInputs
+                    .takeWhile { input ->
+                        if (input.connectionGeneration != link.connectionGeneration) {
+                            failReason = "Sensor connection changed during motion check."
+                            false
+                        } else {
+                            when (input) {
+                                is ImuMeasurementInput.Discontinuity -> {
+                                    failReason = "Sensor stream interrupted during motion check."
+                                    false
+                                }
+                                is ImuMeasurementInput.Sample -> {
+                                    engine.processSample(input.sample)
+                                    val snap = engine.snapshot.value
+                                    val excursion = kotlin.math.max(
+                                        kotlin.math.abs(snap.latestSample?.selectedSignal ?: 0f),
+                                        snap.currentCycleMaxDeg,
+                                    )
+                                    if (snap.invertedMotionDetected) invertedSamples++
+                                    _uiState.update { cur ->
+                                        cur.copy(
+                                            motionCheckPeakExcursion = kotlin.math.max(cur.motionCheckPeakExcursion, excursion),
+                                            motionCheckUnit = snap.signalUnitLabel,
+                                            motionCheckInvertedDetected = cur.motionCheckInvertedDetected || snap.invertedMotionDetected,
+                                        )
+                                    }
+                                    val rep = snap.latestRep
+                                    if (snap.completedReps >= 1 && rep != null) {
+                                        val strategyOk = when (profile.strategyType) {
+                                            com.ayasheta.pulsesmartgym.core.model.motion.MotionTrackingStrategyType.LINEAR_CYCLE ->
+                                                rep.classification == com.ayasheta.pulsesmartgym.core.model.device.RepClassification.COMPLETED_UNCLASSIFIED &&
+                                                    (rep.peakDynamicAccelMps2 ?: 0.0) >= profile.linearPeakAccelMps2 &&
+                                                    rep.confidence >= 0.45f
+                                            else ->
+                                                (rep.romDeg ?: 0.0) >= profile.minValidRomDeg &&
+                                                    rep.confidence >= 0.45f
+                                        }
+                                        if (snap.invertedMotionDetected || invertedSamples > 5) {
+                                            failReason = "Movement looked reversed for this orientation. Adjust sensor orientation or try again."
+                                            false
+                                        } else if (!strategyOk) {
+                                            failReason = "Practice rep did not meet quality or range threshold. Perform 1 controlled full rep."
+                                            false
+                                        } else {
+                                            passed = true
+                                            false
+                                        }
+                                    } else {
+                                        true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .collect { }
+            }
+
+            engine.stopWindow()
+
+            if (passed) {
+                val liveAuth = (authRepository.observeAuthState().first() as? AuthState.Authenticated)?.user?.id
+                val liveLink = deviceRepository.linkState.value
+                val liveStatus = deviceRepository.deviceStatus.value
+                val liveDiag = deviceRepository.diagnostics.value
+                val contextValid = liveAuth == record.ownerId &&
+                    liveLink.selectedDevice?.id == record.deviceId &&
+                    liveLink.connectionGeneration == link.connectionGeneration &&
+                    liveLink.phase == DeviceConnectionState.CONNECTED &&
+                    liveStatus?.imuOk == true &&
+                    liveDiag.calibrationPhase == CalibrationPhase.CALIBRATED
+                if (contextValid) {
                     physicalMeasurementCoordinator?.confirmPlacementForCurrentSession(
                         ownerId = record.ownerId,
                         deviceId = record.deviceId,
@@ -438,38 +646,54 @@ class CalibrationWorkflowViewModel(
                         profileVersion = record.profileVersion,
                         placement = record.placement,
                         calibrationRevision = record.calibrationRevision,
+                        motionFamily = profile.motionFamily,
+                        record = record,
                     )
-                    persisted = record
-                } catch (t: Throwable) {
-                    persistenceError = "Failed to persist calibration: ${t.message}"
+                    _uiState.update {
+                        it.copy(
+                            isCheckingMotion = false,
+                            motionCheckPassed = true,
+                            motionCheckFailureReason = null,
+                            motionCheckProgressText = "Tracking verified! Ready for your workout.",
+                            isReadyForMeasurement = true,
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingMotion = false,
+                            motionCheckPassed = false,
+                            motionCheckFailureReason = "Sensor connection or calibration state changed before verification completed.",
+                            isReadyForMeasurement = false,
+                        )
+                    }
                 }
-            }
-
-            val finalValid = result.isValid && persisted != null && persistenceError == null
-            val finalReport = if (persistenceError != null) {
-                result.report.copy(isValid = false, issues = result.report.issues + persistenceError)
             } else {
-                result.report
-            }
-
-            _uiState.update {
-                it.copy(
-                    isCapturingBaseline = false,
-                    qualityReport = finalReport,
-                    baselineResult = result,
-                    savedRecord = persisted,
-                    isReadyForMeasurement = finalValid,
-                    stage = CalibrationWorkflowStage.CALIBRATION_SUMMARY,
-                )
+                val reason = failReason
+                    ?: if (invertedSamples > 10 || _uiState.value.motionCheckInvertedDetected) {
+                        "Movement looked reversed for this orientation. Adjust sensor orientation or try again."
+                    } else {
+                        "No full repetition detected yet. Perform 1 controlled rep or adjust sensor orientation."
+                    }
+                _uiState.update {
+                    it.copy(
+                        isCheckingMotion = false,
+                        motionCheckPassed = false,
+                        motionCheckFailureReason = reason,
+                        isReadyForMeasurement = false,
+                    )
+                }
             }
         }
     }
 
-    private fun failCapture(reason: String, buffer: List<ImuSample> = emptyList()) {
+    private fun failHoldStill(reason: String, buffer: List<ImuSample> = emptyList()) {
         val report = CalibrationQualityValidator.assessStationaryQuality(buffer, qualityConfig)
         _uiState.update {
             it.copy(
+                isCalibratingHoldStill = false,
                 isCapturingBaseline = false,
+                holdStillError = reason,
                 qualityReport = report.copy(
                     isValid = false,
                     issues = (report.issues + reason).distinct(),
@@ -477,47 +701,63 @@ class CalibrationWorkflowViewModel(
                 baselineResult = null,
                 savedRecord = null,
                 isReadyForMeasurement = false,
-                stage = CalibrationWorkflowStage.CALIBRATION_SUMMARY,
             )
         }
     }
 
     fun cancelBaselineCapture() {
+        cancelAllCalibrationJobs()
+        _uiState.update {
+            it.copy(
+                isCalibratingHoldStill = false,
+                isCapturingBaseline = false,
+                isCheckingMotion = false,
+            )
+        }
+    }
+
+    private fun cancelAllCalibrationJobs() {
         captureJob?.cancel()
         captureJob = null
-        _uiState.update { it.copy(isCapturingBaseline = false) }
+        motionCheckJob?.cancel()
+        motionCheckJob = null
     }
 
     fun retryFromPlacement() {
-        cancelBaselineCapture()
+        cancelAllCalibrationJobs()
         _uiState.update {
             it.copy(
-                stage = CalibrationWorkflowStage.MOUNT_SENSOR,
+                stage = CalibrationWorkflowStage.ATTACH_SENSOR,
                 capturedSamples = 0,
+                holdStillError = null,
                 qualityReport = null,
                 baselineResult = null,
+                motionCheckPassed = false,
+                motionCheckFailureReason = null,
                 isReadyForMeasurement = false,
             )
         }
     }
 
     fun goBackStage() {
-        cancelBaselineCapture()
+        cancelAllCalibrationJobs()
         _uiState.update { cur ->
             val prev = when (cur.stage) {
-                CalibrationWorkflowStage.CHOOSE_EXERCISE -> CalibrationWorkflowStage.CHOOSE_EXERCISE
-                CalibrationWorkflowStage.MOUNT_SENSOR -> CalibrationWorkflowStage.CHOOSE_EXERCISE
-                CalibrationWorkflowStage.CHOOSE_ORIENTATION -> CalibrationWorkflowStage.MOUNT_SENSOR
-                CalibrationWorkflowStage.FIRMWARE_CALIBRATION -> CalibrationWorkflowStage.CHOOSE_ORIENTATION
-                CalibrationWorkflowStage.BASELINE_CAPTURE -> CalibrationWorkflowStage.FIRMWARE_CALIBRATION
-                CalibrationWorkflowStage.CALIBRATION_SUMMARY -> CalibrationWorkflowStage.BASELINE_CAPTURE
+                CalibrationWorkflowStage.ATTACH_SENSOR -> CalibrationWorkflowStage.ATTACH_SENSOR
+                CalibrationWorkflowStage.HOLD_STILL -> CalibrationWorkflowStage.ATTACH_SENSOR
+                CalibrationWorkflowStage.MOTION_CHECK -> CalibrationWorkflowStage.HOLD_STILL
             }
-            cur.copy(stage = prev)
+            cur.copy(
+                stage = prev,
+                isCalibratingHoldStill = false,
+                isCapturingBaseline = false,
+                isCheckingMotion = false,
+            )
         }
     }
 
     override fun onCleared() {
-        captureJob?.cancel()
+        cancelAllCalibrationJobs()
         super.onCleared()
     }
 }

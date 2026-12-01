@@ -228,11 +228,18 @@ object WorkoutPerformanceAnalytics {
                 }
                 totalRecorded += eligibleReps.size
                 for (rep in eligibleReps) {
-                    if (rep.classification == RepClassification.FULL) fullReps += 1 else partialReps += 1
-                    if (isSensorOrigin(rep.origin)) {
-                        if (rep.classification == RepClassification.FULL) sensorFull += 1
-                        else sensorPartial += 1
-                    } else if (isManualOrigin(rep.origin)) {
+                    when (rep.classification) {
+                        RepClassification.FULL -> {
+                            fullReps += 1
+                            if (isSensorOrigin(rep.origin)) sensorFull += 1
+                        }
+                        RepClassification.PARTIAL -> {
+                            partialReps += 1
+                            if (isSensorOrigin(rep.origin)) sensorPartial += 1
+                        }
+                        RepClassification.COMPLETED_UNCLASSIFIED -> Unit
+                    }
+                    if (isManualOrigin(rep.origin)) {
                         manualReps += 1
                     }
                 }

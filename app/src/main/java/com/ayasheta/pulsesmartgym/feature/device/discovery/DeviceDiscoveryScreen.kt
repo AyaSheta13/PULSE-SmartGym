@@ -823,8 +823,8 @@ fun DeviceDiscoveryScreenContent(
                         )
                         BluetoothReadinessState.PERMISSION_PERMANENTLY_DENIED -> Quad(
                             "Bluetooth Permission Required",
-                            "Nearby Devices permission is turned off in Android settings. Allow it to find your PULSE sensor.",
-                            "Grant Permission",
+                            "Nearby Devices permission is turned off in Android settings. Open Settings to allow it.",
+                            "Open App Settings",
                             onRequestPermissionsClick,
                         )
                         else -> Quad(

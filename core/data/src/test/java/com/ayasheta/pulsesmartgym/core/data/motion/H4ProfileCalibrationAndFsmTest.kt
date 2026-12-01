@@ -121,7 +121,7 @@ class H4ProfileCalibrationAndFsmTest {
         )
 
         // Manual-only physical exercises remain manual even if calibrated
-        for (id in listOf("ex_tricep_pushdown", "ex_leg_extension", "ex_cable_row", "ex_calf_raise", "unknown_ex")) {
+        for (id in listOf("ex_calf_raise", "unknown_ex")) {
             val cfg = ExerciseTrackingCatalog.forExercise(id, TrackingCategory.LINEAR)
             val resolved = ExerciseTrackingCatalog.resolveEffectiveCapabilities(
                 fullDeviceCaps,

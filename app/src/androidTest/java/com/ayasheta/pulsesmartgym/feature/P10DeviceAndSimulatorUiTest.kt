@@ -183,7 +183,7 @@ class P10DeviceAndSimulatorUiTest {
         }
         activityRule.onNodeWithTag("button_simulate_handshake_timeout").performClick()
         activityRule.waitUntil(5_000) {
-            runCatching { activityRule.onNodeWithText("Connection Failed").assertExists(); true }.getOrDefault(false)
+            runCatching { activityRule.onNodeWithText("Connection Timed Out").assertExists(); true }.getOrDefault(false)
         }
         activityRule.onNodeWithTag("button_retry_connection").performScrollTo().performClick()
         activityRule.waitUntil(5_000) {

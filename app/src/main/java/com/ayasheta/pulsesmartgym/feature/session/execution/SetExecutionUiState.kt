@@ -57,6 +57,7 @@ sealed interface SetExecutionUiState {
         val actualLoad: WeightLoad?,
         val fullReps: Int,
         val partialReps: Int,
+        val unclassifiedReps: Int = 0,
         val isDeviceAssisted: Boolean,
         val canStartDeviceAssisted: Boolean,
         val isFallbackManual: Boolean,
@@ -83,7 +84,7 @@ sealed interface SetExecutionUiState {
         val trackingPausedReason: String? = null,
         val unresolvedFinalizationLoss: Boolean = false,
     ) : SetExecutionUiState {
-        val totalDisplayedReps: Int get() = fullReps + partialReps
+        val totalDisplayedReps: Int get() = fullReps + partialReps + unclassifiedReps
         val isStarted: Boolean get() = phase != SetExecutionPhase.Ready
         val isSaving: Boolean get() = phase == SetExecutionPhase.Saving
         val isBusyFinalizingOrSaving: Boolean get() = isFinalizing || isSaving

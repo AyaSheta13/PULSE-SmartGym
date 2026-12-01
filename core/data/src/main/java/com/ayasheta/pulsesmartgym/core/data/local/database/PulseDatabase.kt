@@ -45,7 +45,7 @@ import com.ayasheta.pulsesmartgym.core.data.local.database.entity.WorkoutSession
         OwnerSeedStateEntity::class,
         CalibrationRecordEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 @TypeConverters(PulseTypeConverters::class)
@@ -188,6 +188,15 @@ abstract class PulseDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `calibrationRevision` INTEGER DEFAULT NULL")
                 db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `recordedAtEpochMs` INTEGER DEFAULT NULL")
                 db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `metricDefinition` TEXT DEFAULT NULL")
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `algorithmVersion` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `trackingStrategy` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `confidence` REAL DEFAULT NULL")
+                db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `qualityNote` TEXT DEFAULT NULL")
             }
         }
     }

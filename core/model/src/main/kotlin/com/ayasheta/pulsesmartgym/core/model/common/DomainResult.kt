@@ -104,10 +104,15 @@ object PulseValidators {
         else -> null
     }
 
-    fun validatePerformedReps(fullReps: Int, partialReps: Int): String? = when {
+    fun validatePerformedReps(
+        fullReps: Int,
+        partialReps: Int,
+        unclassifiedReps: Int = 0,
+    ): String? = when {
         fullReps < 0 -> "Full repetitions cannot be negative: $fullReps"
         partialReps < 0 -> "Partial repetitions cannot be negative: $partialReps"
-        fullReps + partialReps <= 0 -> "Performed set must record at least 1 full or partial repetition"
+        unclassifiedReps < 0 -> "Unclassified repetitions cannot be negative: $unclassifiedReps"
+        fullReps + partialReps + unclassifiedReps <= 0 -> "Performed set must record at least 1 repetition"
         else -> null
     }
 }

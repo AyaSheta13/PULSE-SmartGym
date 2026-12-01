@@ -190,8 +190,6 @@ class H8_AReactiveSetExecutionUiTest {
                     physicalMeasurementCoordinator = coordinator,
                 )
                 calVm.selectExercise("ex_back_squat")
-                calVm.proceedFromReadiness()
-                calVm.proceedToFirmwareCalibration()
 
                 val responderJob = launch {
                     rawTransport.writtenCommands.first { it.isNotEmpty() && it[0] == 0x01.toByte() }
@@ -212,12 +210,6 @@ class H8_AReactiveSetExecutionUiTest {
                     )
                 }
 
-                calVm.triggerFirmwareGyroCal()
-                kotlinx.coroutines.withTimeout(4_000) {
-                    calVm.uiState.first { it.firmwareCalibrationPhase == CalibrationPhase.CALIBRATED }
-                }
-                calVm.proceedToBaselineCapture()
-
                 for (warmup in 0 until 2) {
                     val warmupBatch = (0 until 5).map { j ->
                         doubleArrayOf(50_000.0 + (warmup * 5 + j) * 10_000.0, 0.0, 9.80665, 0.0)
@@ -233,7 +225,10 @@ class H8_AReactiveSetExecutionUiTest {
                 delay(30)
 
                 val captureJob = launch {
-                    delay(80)
+                    calVm.uiState.first {
+                        it.holdStillStatusText.contains("capturing", ignoreCase = true)
+                    }
+                    delay(40)
                     val stationary = (0 until 45).map { i ->
                         doubleArrayOf(200_000.0 + i * 10_000.0, 0.0, 9.80665, 0.0)
                     }
@@ -248,9 +243,12 @@ class H8_AReactiveSetExecutionUiTest {
                         delay(20)
                     }
                 }
-                calVm.startBaselineCapture()
+                calVm.uiState.first {
+                    it.isPhysicalBleConnected && it.isStatusValidated && it.isImuHealthy && it.isStreamFresh
+                }
+                calVm.proceedToHoldStill()
                 kotlinx.coroutines.withTimeout(6_000) {
-                    calVm.uiState.first { it.stage == CalibrationWorkflowStage.CALIBRATION_SUMMARY && it.savedRecord != null }
+                    calVm.uiState.first { it.stage == CalibrationWorkflowStage.MOTION_CHECK && it.savedRecord != null }
                 }
                 responderJob.cancel()
                 captureJob.cancel()

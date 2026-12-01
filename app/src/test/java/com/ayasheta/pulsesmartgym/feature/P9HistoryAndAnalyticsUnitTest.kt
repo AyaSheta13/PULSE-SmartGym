@@ -98,6 +98,7 @@ class P9HistoryAndAnalyticsUnitTest {
     @After
     fun tearDown() {
         viewModelStore.clear()
+        dispatcher.scheduler.runCurrent()
         Dispatchers.resetMain()
     }
 

@@ -271,6 +271,10 @@ data class RepRecordEntity(
     val calibrationRevision: Long? = null,
     val recordedAtEpochMs: Long? = null,
     val metricDefinition: String? = null,
+    val algorithmVersion: String? = null,
+    val trackingStrategy: String? = null,
+    val confidence: Float? = null,
+    val qualityNote: String? = null,
 )
 
 @Entity(

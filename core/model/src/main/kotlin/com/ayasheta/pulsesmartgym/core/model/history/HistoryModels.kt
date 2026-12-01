@@ -1,6 +1,7 @@
 package com.ayasheta.pulsesmartgym.core.model.history
 
 import com.ayasheta.pulsesmartgym.core.model.common.WeightLoad
+import com.ayasheta.pulsesmartgym.core.model.device.RepClassification
 import com.ayasheta.pulsesmartgym.core.model.exercise.MuscleGroup
 import com.ayasheta.pulsesmartgym.core.model.session.PerformedSet
 import com.ayasheta.pulsesmartgym.core.model.session.SessionExercise
@@ -29,7 +30,10 @@ data class SessionSummary(
     val leadExerciseName: String? = null,
     val leadMuscleGroup: MuscleGroup? = null,
     val measuredSetsCount: Int = 0,
-)
+    val totalUnclassifiedReps: Int = 0,
+) {
+    val totalReps: Int get() = totalFullReps + totalPartialReps + totalUnclassifiedReps
+}
 
 data class HistoryAggregateMetrics(
     val totalSessions: Int,
@@ -40,7 +44,10 @@ data class HistoryAggregateMetrics(
     val totalVolumeKg: Double,
     val totalDurationMs: Long = 0L,
     val totalCompletedSets: Int = 0,
-)
+    val totalUnclassifiedReps: Int = 0,
+) {
+    val totalReps: Int get() = totalFullReps + totalPartialReps + totalUnclassifiedReps
+}
 
 enum class VolumeCoverage {
     NO_MEASURED_VOLUME,
@@ -102,7 +109,9 @@ object WorkoutAnalytics {
     fun calculateVolumeKg(performedSets: List<PerformedSet>): Double =
         performedSets.sumOf { set ->
             val load = set.actualLoad ?: return@sumOf 0.0
-            set.fullReps * load.toKilograms()
+            val completedCount = set.fullReps +
+                set.repRecords.count { it.classification == RepClassification.COMPLETED_UNCLASSIFIED }
+            completedCount * load.toKilograms()
         }
 
     fun summarizeSession(session: WorkoutSession): SessionSummary {
@@ -130,6 +139,9 @@ object WorkoutAnalytics {
             leadExerciseName = leadExercise?.exerciseNameSnapshot,
             leadMuscleGroup = leadExercise?.muscleGroupSnapshot,
             measuredSetsCount = allPerformed.count { it.actualLoad != null },
+            totalUnclassifiedReps = allPerformed.sumOf { set ->
+                set.repRecords.count { it.classification == RepClassification.COMPLETED_UNCLASSIFIED }
+            },
         )
     }
 
@@ -146,6 +158,7 @@ object WorkoutAnalytics {
             totalVolumeKg = finished.sumOf { it.totalVolumeKg },
             totalDurationMs = finished.sumOf { it.durationMs ?: 0L },
             totalCompletedSets = finished.sumOf { it.completedSetsCount },
+            totalUnclassifiedReps = finished.sumOf { it.totalUnclassifiedReps },
         )
     }
 

@@ -402,6 +402,7 @@ class SetExecutionViewModel(
                                     physicalMeasurementCoordinator != null &&
                                     activeCoordinatorWindowId == null &&
                                     finalizingWindowId == null &&
+                                    !isFinalizingFlow.value &&
                                     !startingPhysical
                                 ) {
                                     // Process restoration or interrupted tracking window: never show active
@@ -461,9 +462,9 @@ class SetExecutionViewModel(
                                         physicalReadiness.reason
                                     effectiveDeviceAssisted &&
                                         effectivePhase == SetExecutionPhase.InProgress &&
-                                        liveChart.points.size >= 25 &&
+                                        liveChart.statusLabel.contains("reversed", ignoreCase = true) &&
                                         (controls.full + controls.partial) == 0 ->
-                                        "Live motion detected. Complete full range of motion or check sensor orientation if reps stay at 0."
+                                        "Movement direction looks reversed for this setup. Check sensor orientation or recalibrate."
                                     else -> null
                                 }
 
@@ -484,6 +485,9 @@ class SetExecutionViewModel(
                                     actualLoad = resolvedLoad,
                                     fullReps = controls.full,
                                     partialReps = controls.partial,
+                                    unclassifiedReps = ledger.count {
+                                        it.classification == RepClassification.COMPLETED_UNCLASSIFIED
+                                    },
                                     isDeviceAssisted = effectiveDeviceAssisted,
                                     canStartDeviceAssisted = canStartDevice,
                                     isFallbackManual = controls.isFallbackManual,
@@ -1310,6 +1314,35 @@ class SetExecutionViewModel(
     }
 
     /**
+     * Explicit result handler when returning to an active set from the guided calibration workflow.
+     */
+    fun onReturnedFromCalibration() {
+        val ownerId = activeOwnerId ?: return
+        val sourceExId = latestSession?.exercises?.firstOrNull { it.id == exerciseId }?.sourceExerciseId ?: return
+        refreshPhysicalReadiness(ownerId, sourceExId)
+    }
+
+    /**
+     * Explicit manual fallback when the user chooses Manual Mode from guided calibration
+     * while originating from an active set.
+     */
+    fun switchToManualFromSetup() {
+        startupRevision.incrementAndGet()
+        startJob?.cancel()
+        isStartingPhysicalFlow.value = false
+        cancelOwnedCoordinatorWindow()
+        isFallbackManualFlow.value = true
+        savedStateHandle[fallbackKey] = true
+        trackingPausedReasonFlow.value = null
+        errorMessageFlow.value = null
+        if (phaseFlow.value == SetExecutionPhase.TrackingPaused || phaseFlow.value == SetExecutionPhase.ConnectionLost) {
+            phaseFlow.value = SetExecutionPhase.InProgress
+            savedStateHandle[phaseKey] = SetExecutionPhase.InProgress.name
+        }
+        persistDraft()
+    }
+
+    /**
      * In-place manual fallback preserving all reps, ledger, timing, and selected load.
      */
     fun continueManually() {
@@ -1383,13 +1416,8 @@ class SetExecutionViewModel(
                 finalizedWindowContext = ownedCtx
                 val finishRes = physicalMeasurementCoordinator?.finishSetWindow(expectedWindowId = ownedWindowId)
                 physicalMeasurementCoordinator?.unregisterWorkoutConsumer(consumerId, ownedWindowId)
-                finalizingWindowId = null
-                activeCoordinatorWindowId = null
-                activeCoordinatorWindowIdFlow.value = null
-                activeWindowContext = null
 
                 if (finishRes != null && !finishRes.allAcknowledged) {
-                    isFinalizingFlow.value = false
                     unresolvedFinalizationLossFlow.value = true
                     unresolvedLossReasonFlow.value = finishRes.failureReason
                     confirmedSaveIncompleteFlow.value = false
@@ -1398,9 +1426,19 @@ class SetExecutionViewModel(
                     errorMessageFlow.value = (finishRes.failureReason
                         ?: "A completed repetition did not finish acknowledging.") +
                         " Some measurements may be missing. Tap 'Save Retained Reps' to save retained repetitions."
+                    finalizingWindowId = null
+                    activeCoordinatorWindowId = null
+                    activeCoordinatorWindowIdFlow.value = null
+                    activeWindowContext = null
+                    isFinalizingFlow.value = false
                     persistDraft()
                     return@launch
                 }
+
+                finalizingWindowId = null
+                activeCoordinatorWindowId = null
+                activeCoordinatorWindowIdFlow.value = null
+                activeWindowContext = null
             }
 
             saveCompletedSet(

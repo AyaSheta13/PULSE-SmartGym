@@ -61,6 +61,7 @@ class SessionExerciseDetailsViewModelTest {
     @After
     fun tearDown() {
         viewModelStore.clear()
+        kotlinx.coroutines.runBlocking(mainThreadSurrogate) { kotlinx.coroutines.delay(50) }
         Dispatchers.resetMain()
         mainThreadSurrogate.close()
     }

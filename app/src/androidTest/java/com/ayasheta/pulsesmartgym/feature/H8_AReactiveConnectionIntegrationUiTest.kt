@@ -87,6 +87,16 @@ class H8_AReactiveConnectionIntegrationUiTest {
 
         try {
             // Mount MyDeviceScreen ONCE
+            runBlocking {
+                transport.emit(
+                    BleTransportEvent.NotificationReceived(
+                        BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
+                        encodeBatch(2, listOf(doubleArrayOf(700_000.0, 0.0, 9.80665, 0.0), doubleArrayOf(710_000.0, 0.0, 9.80665, 0.0))),
+                        connectionToken = 1L,
+                    ),
+                )
+            }
+
             composeRule.setContent {
                 PulseTheme {
                     MyDeviceScreen(
@@ -244,6 +254,16 @@ class H8_AReactiveConnectionIntegrationUiTest {
         )
 
         try {
+            runBlocking {
+                transport.emit(
+                    BleTransportEvent.NotificationReceived(
+                        BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
+                        encodeBatch(2, listOf(doubleArrayOf(700_000.0, 0.0, 9.80665, 0.0), doubleArrayOf(710_000.0, 0.0, 9.80665, 0.0))),
+                        connectionToken = 1L,
+                    ),
+                )
+            }
+
             composeRule.setContent {
                 PulseTheme {
                     DeviceDiscoveryScreen(
@@ -319,6 +339,7 @@ class H8_AReactiveConnectionIntegrationUiTest {
             calibrationRepository = base.calibrationRepository,
             pipelineAdapter = PulseMotionPipelineAdapter(deviceRepository = deviceRepo),
             chartThrottleMs = 20L,
+            maxSampleStalenessMs = 30_000L,
         )
 
         try {
@@ -371,25 +392,34 @@ class H8_AReactiveConnectionIntegrationUiTest {
                     deviceRepo.linkState.first { it.phase == DeviceConnectionState.CONNECTED }
                     deviceRepo.diagnostics.first { it.latestImuSample != null }
                 }
-                base.calibrationRepository.saveValidCalibration(
-                    ScopedCalibrationRecord(
-                        ownerId = ownerId,
-                        deviceId = deviceId,
-                        firmwareSignature = "PULSE_IMU_V1|whoAmI=106",
-                        exerciseId = "ex_back_squat",
-                        profileId = "squat_thigh",
-                        profileVersion = 2,
-                        placement = SensorPlacement.THIGH,
-                        mountingOrientation = MountingOrientation.IDENTITY,
-                        gyroBiasXDps = 0f,
-                        gyroBiasYDps = 0f,
-                        gyroBiasZDps = 0f,
-                        referenceRollDeg = 0f,
-                        referencePitchDeg = 0f,
-                        confidence = 0.98f,
-                        calibrationRevision = 1L,
-                        calibratedAtEpochMs = System.currentTimeMillis(),
-                    ),
+                val cal = ScopedCalibrationRecord(
+                    ownerId = ownerId,
+                    deviceId = deviceId,
+                    firmwareSignature = "PULSE_IMU_V1|whoAmI=106",
+                    exerciseId = "ex_back_squat",
+                    profileId = "squat_thigh",
+                    profileVersion = 2,
+                    placement = SensorPlacement.THIGH,
+                    mountingOrientation = MountingOrientation.IDENTITY,
+                    gyroBiasXDps = 0f,
+                    gyroBiasYDps = 0f,
+                    gyroBiasZDps = 0f,
+                    referenceRollDeg = 0f,
+                    referencePitchDeg = 0f,
+                    confidence = 0.98f,
+                    calibrationRevision = 1L,
+                    calibratedAtEpochMs = System.currentTimeMillis(),
+                )
+                base.calibrationRepository.saveValidCalibration(cal)
+                coordinator.confirmPlacementForCurrentSession(
+                    ownerId = ownerId,
+                    deviceId = deviceId,
+                    profileId = cal.profileId,
+                    profileVersion = cal.profileVersion,
+                    placement = cal.placement,
+                    calibrationRevision = cal.calibrationRevision,
+                    motionFamily = com.ayasheta.pulsesmartgym.core.model.motion.PhysicalImuExerciseCatalog.findEntry("ex_back_squat")!!.profile!!.motionFamily,
+                    record = cal,
                 )
                 val plan = (base.workoutPlanRepository.createPlan(
                     ownerId = ownerId,
@@ -422,6 +452,16 @@ class H8_AReactiveConnectionIntegrationUiTest {
                 calibrationRepository = base.calibrationRepository,
             )
 
+            runBlocking {
+                transport.emit(
+                    BleTransportEvent.NotificationReceived(
+                        BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
+                        encodeBatch(2, listOf(doubleArrayOf(700_000.0, 0.0, 9.80665, 0.0), doubleArrayOf(710_000.0, 0.0, 9.80665, 0.0))),
+                        connectionToken = 1L,
+                    ),
+                )
+            }
+
             composeRule.setContent {
                 PulseTheme {
                     SetExecutionScreen(
@@ -434,13 +474,32 @@ class H8_AReactiveConnectionIntegrationUiTest {
                 }
             }
 
-            composeRule.waitUntil(5_000) {
-                (setVm.uiState.value as? SetExecutionUiState.Active)?.canStartDeviceAssisted == true
+            try {
+                composeRule.waitUntil(5_000) {
+                    (setVm.uiState.value as? SetExecutionUiState.Active)?.canStartDeviceAssisted == true
+                }
+            } catch (t: Throwable) {
+                val readiness = runBlocking { coordinator.resolveReadiness(ownerId, "ex_back_squat") }
+                throw AssertionError("state=${setVm.uiState.value}, readiness=$readiness", t)
             }
             composeRule.onNodeWithTag("text_rep_counter_value").assertTextEquals("0")
+            runBlocking {
+                transport.emit(
+                    BleTransportEvent.NotificationReceived(
+                        BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
+                        encodeBatch(2, listOf(doubleArrayOf(700_000.0, 0.0, 9.80665, 0.0), doubleArrayOf(710_000.0, 0.0, 9.80665, 0.0))),
+                        connectionToken = 1L,
+                    ),
+                )
+            }
             composeRule.onNodeWithTag("button_set_execution_primary").performClick()
-            composeRule.waitUntil(5_000) {
-                (setVm.uiState.value as? SetExecutionUiState.Active)?.phase == SetExecutionPhase.InProgress
+            try {
+                composeRule.waitUntil(5_000) {
+                    val active = setVm.uiState.value as? SetExecutionUiState.Active
+                    active?.phase == SetExecutionPhase.InProgress && active.isDeviceAssisted && !active.isStartingPhysical
+                }
+            } catch (t: Throwable) {
+                throw AssertionError("Timed out waiting for InProgress: state=${setVm.uiState.value}", t)
             }
 
             // Stream 1 FULL squat rep -> visible gauge MUST change from "0" to "1"
@@ -458,11 +517,15 @@ class H8_AReactiveConnectionIntegrationUiTest {
                     delay(12L)
                 }
             }
-            composeRule.waitUntil(6_000) {
-                runCatching {
-                    composeRule.onNodeWithTag("text_rep_counter_value").assertTextEquals("1")
-                    true
-                }.getOrDefault(false)
+            try {
+                composeRule.waitUntil(6_000) {
+                    runCatching {
+                        composeRule.onNodeWithTag("text_rep_counter_value").assertTextEquals("1")
+                        true
+                    }.getOrDefault(false)
+                }
+            } catch (t: Throwable) {
+                throw AssertionError("Timed out waiting for rep 1: state=${setVm.uiState.value}", t)
             }
 
             // Invalid small wobble (-5 deg) MUST NOT increment gauge

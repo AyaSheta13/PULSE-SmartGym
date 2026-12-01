@@ -13,9 +13,9 @@
 
 ## 1. Project Overview
 
-**PULSE** is a modular Android smart-gym application designed to bridge traditional strength-training logging with ESP32-based IMU and distance-sensor telemetry. Athletes can plan workouts, execute sets manually or with compatible Bluetooth Low Energy (BLE) sensor telemetry, track repetition quality (full vs. partial), range of motion, tempo, and peak acceleration, and analyze training progress over time.
+**PULSE** is a modular Android smart-gym application designed to bridge traditional strength-training logging with ESP32-based 6-axis IMU (`PULSE-IMU-01`) telemetry. Athletes can plan workouts, execute sets manually or with Bluetooth Low Energy (BLE) sensor telemetry, track repetition quality (full vs. partial for angular/compound exercises), excursion/drive metrics, tempo, and peak acceleration, and analyze training progress over time.
 
-> **Hardware Validation Notice (UX Cleanup & Scalable Exercise Expansion Complete — Physical Validation Deferred):** All Android application features, Room v7 persistence with measurement provenance, `PBKDF2WithHmacSHA256` local auth, analytics, `PULSE-IMU-01` BLE GATT transport, 100 Hz packet decoding, motion-family tracking architecture (2 ready + 10 candidate auto-tracked exercises, 6 manual-only), 6-step guided calibration, and clean production UX are implemented and verified. **Physical ESP32 validation (H0-P / H2-P / H6) is deferred** until hardware-team handoff (`docs/HARDWARE_TEAM_HANDOFF.md` & `docs/UX_CLEANUP_AND_EXERCISE_EXPANSION.md`).
+> **Hardware Validation Notice (PULSE V2.1 Motion Engine & Production Acceptance):** All Android application features, Room v8 persistence with measurement & motion-strategy provenance, `PBKDF2WithHmacSHA256` local auth, analytics, `PULSE-IMU-01` BLE GATT transport, 100 Hz `0x81`/`0x89` packet decoding, V2.1 hardened multi-strategy motion engine (`ANGULAR_QUATERNION`, `COMPOUND_PRESS_PULL`, `LINEAR_CYCLE` covering 17 auto-tracked exercises + 1 manual-only), 3-step guided calibration (`Attach Sensor` → `Hold Still` → `Motion Check` with post-check runtime placement commit), and workout-first UX are implemented and software-verified. **Physical ESP32 motion-trial validation remains pending hardware-team execution** (`docs/V2_REAL_DATA_EVALUATION.md` & `docs/HARDWARE_TEAM_HANDOFF.md`).
 
 ---
 
@@ -27,7 +27,7 @@ Conventional gym apps count only sets, reps, and weight—offering no objective 
 ### Proposed Solution
 PULSE provides a **dual-mode, offline-first architecture**:
 1. **Manual-First Reliability**: Complete workout planning, 3 evidence-informed starter plans, live set execution, direct decimal weight entry, rest timers, Room persistence, and historical analytics work 100% independently without hardware.
-2. **Modular BLE Telemetry Pipeline**: A dedicated `BleTransport` + `BlePacketDecoder` + `DeviceEventNormalizer` pipeline processes real BLE notifications (or deterministic raw-byte test fixtures) with CRC-8 integrity, sequence deduplication, ATT MTU negotiation, exercise capability gating, and strict separation between genuine `SENSOR_TELEMETRY` and `SIMULATED_TELEMETRY`.
+2. **Modular BLE Telemetry Pipeline**: A dedicated `BleTransport` + `PulseImuPacketDecoder` + `RealBleDeviceDataSource` + `PhysicalMeasurementCoordinator` pipeline processes real BLE notifications (or deterministic raw-byte test fixtures) with packet length/sequence gap checks, ATT MTU negotiation, exercise capability gating, and strict separation between genuine `SENSOR_TELEMETRY` and `SIMULATED_TELEMETRY`.
 
 ---
 
@@ -48,7 +48,7 @@ PULSE provides a **dual-mode, offline-first architecture**:
 | --- | --- | --- |
 | **Android BLE Transport** (`AndroidBleTransport`) | Implemented & Hardened (H2) | Runtime permission checks, `BluetoothLeScanner`, `TRANSPORT_LE` GATT, `requestMtu(247)`, service/CCCD `0x2902` discovery, atomic session/token invalidation |
 | **PULSE-IMU-01 Decoder** (`PulseImuPacketDecoder`) | Implemented & Unit Tested (H1–H3) | 100 Hz `0x81`/`0x89` batch & 20B status packets (`9a500001/2/3`), device microsecond timestamp unwrapping, sequence gap tracking |
-| **Motion Engine & Calibration** (`PulseMotionProcessingEngine`, `PhysicalMeasurementCoordinator`) | Implemented & Verified (H3–H7) | Causal filtering, sensor fusion, `bicep_curl_forearm` (v2) & `squat_thigh` (v2) FSMs, guided calibration, live 20 Hz pitch waveform |
+| **Motion Engine & Calibration** (`PulseMotionProcessingEngine`, `QuaternionOrientationFilter`, `PhysicalMeasurementCoordinator`) | Implemented & Verified (V2) | Causal Butterworth LPF, quaternion & multi-strategy tracking (`ANGULAR_QUATERNION`, `COMPOUND_PRESS_PULL`, `LINEAR_CYCLE`), 3-step guided calibration, live strategy-aware waveform |
 | **Simulated Demo Provider** (`FakeDeviceDataSource`) | Implemented & Labeled | Explicitly tagged `SIMULATED_TELEMETRY` / `Connected (Sim)` and excluded from genuine analytics |
 | **Physical ESP32 + Sensors** | **Deferred to Hardware Handoff (H0-P / H2-P / H6)** | Team-test APK (`app-debug.apk`) ready for hardware team validation |
 
@@ -60,7 +60,7 @@ See [docs/HARDWARE_INTEGRATION_CONTRACT.md](docs/HARDWARE_INTEGRATION_CONTRACT.m
 
 - **Language & UI**: Kotlin `2.2.10`, Jetpack Compose (BOM `2025.09.00`), Material 3, custom `core:designsystem` tokens & components
 - **Navigation**: AndroidX Navigation 3 (`1.2.2`) with Kotlinx Serialization (`1.9.0`)
-- **Persistence**: Room (`2.8.5`, schema v7 with `MIGRATION_1_2`..`MIGRATION_6_7` and measurement provenance), Jetpack DataStore Preferences (`1.3.0`)
+- **Persistence**: Room (`2.8.5`, schema v8 with `MIGRATION_1_2`..`MIGRATION_7_8` and measurement/motion-strategy provenance), Jetpack DataStore Preferences (`1.3.0`)
 - **Concurrency**: Kotlin Coroutines & Flow (`1.10.2`)
 - **Connectivity**: Android BLE (`BluetoothLeScanner`, `BluetoothGatt`, `BluetoothGattCallback`)
 - **Compatibility & Release**: `minSdk = 24`, `targetSdk = 36`, `compileSdk = 37`, `desugar_jdk_libs:2.1.5`, R8 minification & resource shrinking
@@ -75,7 +75,7 @@ See [docs/HARDWARE_INTEGRATION_CONTRACT.md](docs/HARDWARE_INTEGRATION_CONTRACT.m
 flowchart TB
     UI["app (Compose Screens, ViewModels, Navigation 3)"]
     DS["core:designsystem (Theme, Tokens, Reusable Components)"]
-    DATA["core:data (Room DB v5, DataStore, Repositories, BLE Transport & Decoder)"]
+    DATA["core:data (Room DB v8, DataStore, Repositories, BLE Transport & Decoder)"]
     MODEL["core:model (Domain Models, Analytics, Tracking Catalog, Contracts)"]
     HW["ESP32 + IMU & Distance Sensors (Pending Physical Integration)"]
 
@@ -108,7 +108,7 @@ flowchart LR
 | --- | --- |
 | `app` | Navigation 3 app shell, feature screens & ViewModels (Auth, Home, Workouts, Session, Execution, Results, History, Progress, Profile, Device, Diagnostics), instrumentation tests |
 | `core:model` | Pure-Kotlin domain models, repository interfaces, `ExerciseTrackingCatalog`, `WorkoutPerformanceAnalytics`, `HardwareDiagnosticsSnapshot` |
-| `core:data` | Room database (`PulseDatabase` v5 + exported schemas `1.json`–`5.json`), DAOs, DataStore preferences, repositories, `AndroidBleTransport`, `BlePacketDecoder`, `RealBleDeviceDataSource`, `FakeDeviceDataSource` |
+| `core:data` | Room database (`PulseDatabase` v7 + exported schemas `1.json`–`7.json`), DAOs, DataStore preferences, repositories, `AndroidBleTransport`, `PulseImuPacketDecoder`, `QuaternionOrientationFilter`, `PulseMotionProcessingEngine`, `PhysicalMeasurementCoordinator`, `RealBleDeviceDataSource`, `FakeDeviceDataSource` |
 | `core:designsystem` | PULSE typography, color tokens, buttons, cards, gauges, modals, and vector icons |
 
 ---

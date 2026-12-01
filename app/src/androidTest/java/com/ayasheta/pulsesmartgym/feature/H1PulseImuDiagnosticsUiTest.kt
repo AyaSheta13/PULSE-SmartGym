@@ -145,7 +145,7 @@ class H1PulseImuDiagnosticsUiTest {
                 )
             }
         }
-        composeRule.onNodeWithText("Connected • Sensor Readiness Pending").assertIsDisplayed()
+        composeRule.onNodeWithText("PULSE-IMU-01 Connected").assertIsDisplayed()
         composeRule.onNodeWithText("Start Workout").assertIsDisplayed()
     }
 

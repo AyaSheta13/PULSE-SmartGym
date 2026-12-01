@@ -11,6 +11,20 @@ enum class MotionAxisSignal {
     ROLL_DEG,
 }
 
+enum class MotionAlgorithmVersion {
+    V1_H3_REFERENCE,
+    V2_QUATERNION_ANGULAR,
+    V2_LINEAR_CYCLE,
+    V2_COMPOUND_MULTI_SIGNAL,
+}
+
+enum class MotionTrackingStrategyType {
+    V1_H3_REFERENCE,
+    ANGULAR_QUATERNION,
+    LINEAR_CYCLE,
+    COMPOUND_PRESS_PULL,
+}
+
 enum class RepFsmPhase {
     START,
     PHASE_1,
@@ -202,6 +216,18 @@ data class ExerciseMotionProfile(
     val classifyBelowTargetAsPartial: Boolean = false,
     val observableScope: String = "",
     val singleImuLimitations: String = "",
+    val strategyType: MotionTrackingStrategyType = MotionTrackingStrategyType.ANGULAR_QUATERNION,
+    val algorithmVersion: MotionAlgorithmVersion = MotionAlgorithmVersion.V2_QUATERNION_ANGULAR,
+    val signalLabel: String = "Segment Excursion (°)",
+    val signalUnitLabel: String = "deg",
+    val metricDefinition: String = "QUATERNION_EXCURSION_DEG",
+    val supportsAngularRom: Boolean = true,
+    val supportsLinearRom: Boolean = false,
+    val supportsFullPartial: Boolean = true,
+    val linearEnterAccelMps2: Float = 1.35f,
+    val linearPeakAccelMps2: Float = 2.4f,
+    val linearMinVelocityMps: Float = 0.14f,
+    val allowAutoPolarity: Boolean = true,
 ) {
     companion object {
         /**
@@ -217,6 +243,12 @@ data class ExerciseMotionProfile(
             isPhysicallyValidated = false,
             outboundIsConcentric = true,
             classifyBelowTargetAsPartial = false,
+            strategyType = MotionTrackingStrategyType.V1_H3_REFERENCE,
+            algorithmVersion = MotionAlgorithmVersion.V1_H3_REFERENCE,
+            signalLabel = "Pitch (°)",
+            signalUnitLabel = "deg",
+            metricDefinition = "H3_EULER_PITCH_DEG",
+            allowAutoPolarity = false,
         )
 
         /**
@@ -254,6 +286,7 @@ data class ExerciseMotionProfile(
             classifyBelowTargetAsPartial = true,
             observableScope = "Distal forearm pitch ROM, elbow flexion angular velocity, cadence, and wrist roll stability.",
             singleImuLimitations = "A single forearm IMU cannot detect shoulder swinging, torso lean, or elbow flare.",
+            signalLabel = "Forearm Excursion (°)",
         )
 
         /**
@@ -292,6 +325,7 @@ data class ExerciseMotionProfile(
             classifyBelowTargetAsPartial = true,
             observableScope = "Thigh sagittal pitch excursion (depth proxy), descent/ascent tempo, and lateral thigh roll stability.",
             singleImuLimitations = "A single thigh IMU cannot measure knee joint angle, barbell displacement, lumbar rounding, or heel lift.",
+            signalLabel = "Thigh Depth (°)",
         )
 
         val PREACHER_CURL_FOREARM_CANDIDATE = BICEP_CURL_FOREARM_CANDIDATE.copy(
@@ -396,6 +430,9 @@ data class ExerciseMotionProfile(
             classifyBelowTargetAsPartial = true,
             observableScope = "Upper-arm elevation pitch excursion and pressing tempo.",
             singleImuLimitations = "Measures upper-arm angular drive rather than linear bar travel.",
+            strategyType = MotionTrackingStrategyType.COMPOUND_PRESS_PULL,
+            algorithmVersion = MotionAlgorithmVersion.V2_COMPOUND_MULTI_SIGNAL,
+            signalLabel = "Arm Drive (°)",
         )
 
         val SHOULDER_PRESS_ARM_CANDIDATE = pressProfile("shoulder_press_arm", "Shoulder Press (Upper Arm)")
@@ -460,6 +497,123 @@ data class ExerciseMotionProfile(
             classifyBelowTargetAsPartial = true,
             observableScope = "Upper-arm pull excursion and row cadence.",
             singleImuLimitations = "Does not measure torso angle stability.",
+            strategyType = MotionTrackingStrategyType.COMPOUND_PRESS_PULL,
+            algorithmVersion = MotionAlgorithmVersion.V2_COMPOUND_MULTI_SIGNAL,
+            signalLabel = "Arm Pull Excursion (°)",
+        )
+
+        val TRICEP_PUSHDOWN_FOREARM_CANDIDATE = BICEP_CURL_FOREARM_CANDIDATE.copy(
+            profileId = "tricep_pushdown_forearm",
+            profileVersion = 1,
+            displayName = "Tricep Pushdown (Forearm)",
+            supportLevel = ExerciseSupportLevel.AUTO_TRACKING_CANDIDATE,
+            directionUp = false,
+            outboundIsConcentric = true,
+            enterExcursionDeg = 12.0f,
+            minValidRomDeg = 55.0f,
+            targetRomMinDeg = 75.0f,
+            targetRomIdealDeg = 95.0f,
+            returnExcursionDeg = 12.0f,
+            signalLabel = "Forearm Extension (°)",
+            observableScope = "Forearm downward extension excursion and lock-out tempo.",
+            singleImuLimitations = "Cannot detect shoulder forward lean or elbow drift.",
+        )
+
+        val LEG_EXTENSION_SHANK_CANDIDATE = ExerciseMotionProfile(
+            profileId = "leg_extension_shank",
+            profileVersion = 1,
+            displayName = "Leg Extension (Shin)",
+            candidatePlacement = "shank",
+            placement = SensorPlacement.SHANK,
+            motionFamily = ExerciseMotionFamily.SQUAT_KNEE_HIP_FLEXION,
+            supportLevel = ExerciseSupportLevel.AUTO_TRACKING_CANDIDATE,
+            directionUp = true,
+            outboundIsConcentric = true,
+            enterExcursionDeg = 12.0f,
+            minValidRomDeg = 50.0f,
+            targetRomMinDeg = 70.0f,
+            targetRomIdealDeg = 85.0f,
+            returnExcursionDeg = 12.0f,
+            reversalHysteresisDeg = 8.0f,
+            exitApexMarginDeg = 6.0f,
+            minStartRateDps = 10.0f,
+            topRateThreshDps = 16.0f,
+            minRepDurationSec = 0.70f,
+            maxRepDurationSec = 9.0f,
+            maxHealthyGyroDps = 220.0f,
+            peakProminenceDeg = 35.0f,
+            peakMinDistanceSec = 0.80f,
+            peakHeightThresholdDeg = 45.0f,
+            classifyBelowTargetAsPartial = true,
+            signalLabel = "Shin Extension (°)",
+            observableScope = "Lower-leg (shin) extension angular excursion and tempo.",
+            singleImuLimitations = "Seated hip angle and pad position are not directly measured.",
+        )
+
+        val CABLE_FLY_ARM_CANDIDATE = pressProfile(
+            profileId = "cable_fly_arm",
+            displayName = "Cable Fly (Upper Arm)",
+            minValidRomDeg = 40.0f,
+            targetRomMinDeg = 60.0f,
+            targetRomIdealDeg = 80.0f,
+        ).copy(
+            signalLabel = "Arm Fly Excursion (°)",
+            observableScope = "Upper-arm horizontal adduction excursion and tempo.",
+            singleImuLimitations = "Single upper-arm pod does not measure torso lean or bilateral symmetry.",
+        )
+
+        val CABLE_ROW_LINEAR_CANDIDATE = ExerciseMotionProfile(
+            profileId = "cable_row_linear",
+            profileVersion = 1,
+            displayName = "Cable Row (Linear Drive)",
+            candidatePlacement = "forearm",
+            placement = SensorPlacement.FOREARM,
+            motionFamily = ExerciseMotionFamily.ROW_PULL,
+            supportLevel = ExerciseSupportLevel.AUTO_TRACKING_CANDIDATE,
+            outboundIsConcentric = true,
+            minRepDurationSec = 0.70f,
+            maxRepDurationSec = 9.0f,
+            classifyBelowTargetAsPartial = false,
+            strategyType = MotionTrackingStrategyType.LINEAR_CYCLE,
+            algorithmVersion = MotionAlgorithmVersion.V2_LINEAR_CYCLE,
+            signalLabel = "Linear Drive (m/s²)",
+            signalUnitLabel = "m/s²",
+            metricDefinition = "LINEAR_CYCLE_ACCEL_MPS2",
+            supportsAngularRom = false,
+            supportsLinearRom = false,
+            supportsFullPartial = false,
+            linearEnterAccelMps2 = 1.25f,
+            linearPeakAccelMps2 = 2.1f,
+            linearMinVelocityMps = 0.12f,
+            observableScope = "Repetition count, pull/return tempo, and peak linear drive acceleration.",
+            singleImuLimitations = "Does not report cable travel distance (cm) or angular ROM.",
+        )
+
+        val LAT_PULLDOWN_LINEAR_CANDIDATE = ExerciseMotionProfile(
+            profileId = "lat_pulldown_linear",
+            profileVersion = 1,
+            displayName = "Lat Pulldown (Linear Drive)",
+            candidatePlacement = "forearm",
+            placement = SensorPlacement.FOREARM,
+            motionFamily = ExerciseMotionFamily.ROW_PULL,
+            supportLevel = ExerciseSupportLevel.AUTO_TRACKING_CANDIDATE,
+            outboundIsConcentric = true,
+            minRepDurationSec = 0.70f,
+            maxRepDurationSec = 9.0f,
+            classifyBelowTargetAsPartial = false,
+            strategyType = MotionTrackingStrategyType.LINEAR_CYCLE,
+            algorithmVersion = MotionAlgorithmVersion.V2_LINEAR_CYCLE,
+            signalLabel = "Linear Drive (m/s²)",
+            signalUnitLabel = "m/s²",
+            metricDefinition = "LINEAR_CYCLE_ACCEL_MPS2",
+            supportsAngularRom = false,
+            supportsLinearRom = false,
+            supportsFullPartial = false,
+            linearEnterAccelMps2 = 1.25f,
+            linearPeakAccelMps2 = 2.1f,
+            linearMinVelocityMps = 0.12f,
+            observableScope = "Repetition count, pulldown/return tempo, and peak linear drive acceleration.",
+            singleImuLimitations = "Does not report bar travel distance (cm) or angular ROM.",
         )
     }
 }
@@ -541,13 +695,13 @@ data class MotionSample(
 data class RepetitionMeasurement(
     val repNumber: Int,
     val classification: RepClassification,
-    val romDeg: Double,
+    val romDeg: Double?,
     val totalDurationMs: Long,
     val concentricDurationMs: Long,
     val eccentricDurationMs: Long,
     val peakGyroDps: Double,
     val peakDynamicAccelMps2: Double?,
-    val formScore: Int,
+    val formScore: Int?,
     val origin: HardwareDataOrigin,
     val windowId: String = "",
     val profileId: String = "",
@@ -556,6 +710,11 @@ data class RepetitionMeasurement(
     val timestampUs: Long = 0L,
     val connectionGeneration: Long = 0L,
     val streamEpoch: Long = 0L,
+    val confidence: Float = 1.0f,
+    val rejectionReason: String? = null,
+    val strategyType: MotionTrackingStrategyType = MotionTrackingStrategyType.ANGULAR_QUATERNION,
+    val algorithmVersion: MotionAlgorithmVersion = MotionAlgorithmVersion.V2_QUATERNION_ANGULAR,
+    val metricDefinition: String = "QUATERNION_EXCURSION_DEG",
 )
 
 sealed interface MeasurementEngineEvent {
@@ -588,6 +747,11 @@ data class MotionEngineSnapshot(
     val latestSample: MotionSample? = null,
     val latestRep: RepetitionMeasurement? = null,
     val lastResetReason: String? = null,
+    val invertedMotionDetected: Boolean = false,
+    val currentCycleMaxDeg: Float = 0f,
+    val strategyType: MotionTrackingStrategyType = MotionTrackingStrategyType.ANGULAR_QUATERNION,
+    val signalLabel: String = "Segment Excursion (°)",
+    val signalUnitLabel: String = "deg",
 )
 
 interface MotionProcessingEngine {
