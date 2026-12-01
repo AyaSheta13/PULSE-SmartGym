@@ -76,6 +76,7 @@ data class CalibrationWorkflowUiState(
     val motionCheckInvertedDetected: Boolean = false,
     val motionCheckFailureReason: String? = null,
     val isReadyForMeasurement: Boolean = false,
+    val isLockedToWorkoutExercise: Boolean = false,
 ) {
     val selectedEntry: PhysicalImuExerciseEntry?
         get() = PhysicalImuExerciseCatalog.findEntry(selectedExerciseId)
@@ -90,6 +91,7 @@ class CalibrationWorkflowViewModel(
     private val noDataTimeoutMs: Long = 3_000L,
     private val maxCaptureTimeoutMs: Long = 15_000L,
     private val physicalMeasurementCoordinator: PhysicalMeasurementCoordinator? = null,
+    private val lockExerciseSelection: Boolean = false,
 ) : ViewModel() {
 
     private data class FrozenCaptureContext(
@@ -112,6 +114,7 @@ class CalibrationWorkflowViewModel(
         CalibrationWorkflowUiState(
             selectedExerciseId = resolvedInitialExercise,
             targetSamples = qualityConfig.productionCaptureSamples,
+            isLockedToWorkoutExercise = lockExerciseSelection,
         ),
     )
     val uiState: StateFlow<CalibrationWorkflowUiState> = _uiState.asStateFlow()
@@ -133,6 +136,7 @@ class CalibrationWorkflowViewModel(
                 if (!physicalConnected || !imuOk) {
                     captureJob?.cancel()
                     motionCheckJob?.cancel()
+        physicalMeasurementCoordinator?.invalidateRuntimePlacementConfirmation()
                 }
 
                 _uiState.update { cur ->
@@ -272,6 +276,7 @@ class CalibrationWorkflowViewModel(
         val target = qualityConfig.productionCaptureSamples
 
         motionCheckJob?.cancel()
+        physicalMeasurementCoordinator?.invalidateRuntimePlacementConfirmation()
         _uiState.update {
             it.copy(
                 isCalibratingHoldStill = true,
@@ -487,16 +492,6 @@ class CalibrationWorkflowViewModel(
 
             try {
                 calibrationRepository.saveValidCalibration(record)
-                physicalMeasurementCoordinator?.confirmPlacementForCurrentSession(
-                    ownerId = record.ownerId,
-                    deviceId = record.deviceId,
-                    profileId = record.profileId,
-                    profileVersion = record.profileVersion,
-                    placement = record.placement,
-                    calibrationRevision = record.calibrationRevision,
-                    motionFamily = profile.motionFamily,
-                    record = record,
-                )
             } catch (t: Throwable) {
                 failHoldStill("Failed to save calibration: ${t.message}", buffer)
                 return@launch
@@ -525,6 +520,7 @@ class CalibrationWorkflowViewModel(
         val link = deviceRepository.linkState.value
 
         motionCheckJob?.cancel()
+        physicalMeasurementCoordinator?.invalidateRuntimePlacementConfirmation()
         _uiState.update {
             it.copy(
                 isCheckingMotion = true,
@@ -598,9 +594,27 @@ class CalibrationWorkflowViewModel(
                                             motionCheckInvertedDetected = cur.motionCheckInvertedDetected || snap.invertedMotionDetected,
                                         )
                                     }
-                                    if (snap.completedReps >= 1) {
-                                        passed = true
-                                        false
+                                    val rep = snap.latestRep
+                                    if (snap.completedReps >= 1 && rep != null) {
+                                        val strategyOk = when (profile.strategyType) {
+                                            com.ayasheta.pulsesmartgym.core.model.motion.MotionTrackingStrategyType.LINEAR_CYCLE ->
+                                                rep.classification == com.ayasheta.pulsesmartgym.core.model.device.RepClassification.COMPLETED_UNCLASSIFIED &&
+                                                    (rep.peakDynamicAccelMps2 ?: 0.0) >= profile.linearPeakAccelMps2 &&
+                                                    rep.confidence >= 0.45f
+                                            else ->
+                                                (rep.romDeg ?: 0.0) >= profile.minValidRomDeg &&
+                                                    rep.confidence >= 0.45f
+                                        }
+                                        if (snap.invertedMotionDetected || invertedSamples > 5) {
+                                            failReason = "Movement looked reversed for this orientation. Adjust sensor orientation or try again."
+                                            false
+                                        } else if (!strategyOk) {
+                                            failReason = "Practice rep did not meet quality or range threshold. Perform 1 controlled full rep."
+                                            false
+                                        } else {
+                                            passed = true
+                                            false
+                                        }
                                     } else {
                                         true
                                     }
@@ -614,14 +628,45 @@ class CalibrationWorkflowViewModel(
             engine.stopWindow()
 
             if (passed) {
-                _uiState.update {
-                    it.copy(
-                        isCheckingMotion = false,
-                        motionCheckPassed = true,
-                        motionCheckFailureReason = null,
-                        motionCheckProgressText = "Tracking verified! Ready for your workout.",
-                        isReadyForMeasurement = true,
+                val liveAuth = (authRepository.observeAuthState().first() as? AuthState.Authenticated)?.user?.id
+                val liveLink = deviceRepository.linkState.value
+                val liveStatus = deviceRepository.deviceStatus.value
+                val liveDiag = deviceRepository.diagnostics.value
+                val contextValid = liveAuth == record.ownerId &&
+                    liveLink.selectedDevice?.id == record.deviceId &&
+                    liveLink.connectionGeneration == link.connectionGeneration &&
+                    liveLink.phase == DeviceConnectionState.CONNECTED &&
+                    liveStatus?.imuOk == true &&
+                    liveDiag.calibrationPhase == CalibrationPhase.CALIBRATED
+                if (contextValid) {
+                    physicalMeasurementCoordinator?.confirmPlacementForCurrentSession(
+                        ownerId = record.ownerId,
+                        deviceId = record.deviceId,
+                        profileId = record.profileId,
+                        profileVersion = record.profileVersion,
+                        placement = record.placement,
+                        calibrationRevision = record.calibrationRevision,
+                        motionFamily = profile.motionFamily,
+                        record = record,
                     )
+                    _uiState.update {
+                        it.copy(
+                            isCheckingMotion = false,
+                            motionCheckPassed = true,
+                            motionCheckFailureReason = null,
+                            motionCheckProgressText = "Tracking verified! Ready for your workout.",
+                            isReadyForMeasurement = true,
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingMotion = false,
+                            motionCheckPassed = false,
+                            motionCheckFailureReason = "Sensor connection or calibration state changed before verification completed.",
+                            isReadyForMeasurement = false,
+                        )
+                    }
                 }
             } else {
                 val reason = failReason

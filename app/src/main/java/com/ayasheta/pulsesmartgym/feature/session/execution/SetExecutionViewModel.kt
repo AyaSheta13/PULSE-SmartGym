@@ -402,6 +402,7 @@ class SetExecutionViewModel(
                                     physicalMeasurementCoordinator != null &&
                                     activeCoordinatorWindowId == null &&
                                     finalizingWindowId == null &&
+                                    !isFinalizingFlow.value &&
                                     !startingPhysical
                                 ) {
                                     // Process restoration or interrupted tracking window: never show active
@@ -484,6 +485,9 @@ class SetExecutionViewModel(
                                     actualLoad = resolvedLoad,
                                     fullReps = controls.full,
                                     partialReps = controls.partial,
+                                    unclassifiedReps = ledger.count {
+                                        it.classification == RepClassification.COMPLETED_UNCLASSIFIED
+                                    },
                                     isDeviceAssisted = effectiveDeviceAssisted,
                                     canStartDeviceAssisted = canStartDevice,
                                     isFallbackManual = controls.isFallbackManual,
@@ -1412,13 +1416,8 @@ class SetExecutionViewModel(
                 finalizedWindowContext = ownedCtx
                 val finishRes = physicalMeasurementCoordinator?.finishSetWindow(expectedWindowId = ownedWindowId)
                 physicalMeasurementCoordinator?.unregisterWorkoutConsumer(consumerId, ownedWindowId)
-                finalizingWindowId = null
-                activeCoordinatorWindowId = null
-                activeCoordinatorWindowIdFlow.value = null
-                activeWindowContext = null
 
                 if (finishRes != null && !finishRes.allAcknowledged) {
-                    isFinalizingFlow.value = false
                     unresolvedFinalizationLossFlow.value = true
                     unresolvedLossReasonFlow.value = finishRes.failureReason
                     confirmedSaveIncompleteFlow.value = false
@@ -1427,9 +1426,19 @@ class SetExecutionViewModel(
                     errorMessageFlow.value = (finishRes.failureReason
                         ?: "A completed repetition did not finish acknowledging.") +
                         " Some measurements may be missing. Tap 'Save Retained Reps' to save retained repetitions."
+                    finalizingWindowId = null
+                    activeCoordinatorWindowId = null
+                    activeCoordinatorWindowIdFlow.value = null
+                    activeWindowContext = null
+                    isFinalizingFlow.value = false
                     persistDraft()
                     return@launch
                 }
+
+                finalizingWindowId = null
+                activeCoordinatorWindowId = null
+                activeCoordinatorWindowIdFlow.value = null
+                activeWindowContext = null
             }
 
             saveCompletedSet(

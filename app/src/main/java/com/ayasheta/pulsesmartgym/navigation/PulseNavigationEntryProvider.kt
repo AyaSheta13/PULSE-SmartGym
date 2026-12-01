@@ -1005,6 +1005,7 @@ fun rememberPulseEntryProvider(
                 authRepository = dataContainer.authRepository,
                 initialExerciseId = key.initialExerciseId,
                 physicalMeasurementCoordinator = dataContainer.physicalMeasurementCoordinator,
+                lockExerciseSelection = key.returnToActiveSet,
             )
         }
         CalibrationWorkflowScreen(

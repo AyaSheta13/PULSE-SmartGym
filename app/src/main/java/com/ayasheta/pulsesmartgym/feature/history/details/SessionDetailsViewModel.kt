@@ -145,11 +145,12 @@ class SessionDetailsViewModel(
                 "${summary.completedSetsCount} $word"
             }
 
-            val repWord = if (summary.totalFullReps == 1) "repetition" else "repetitions"
+            val summaryDisplayReps = if (summary.totalUnclassifiedReps > 0) summary.totalReps else summary.totalFullReps
+            val repWord = if (summaryDisplayReps == 1) "repetition" else "repetitions"
             val repsChipText = if (summary.totalPartialReps > 0) {
-                "${summary.totalFullReps} $repWord (+${summary.totalPartialReps} partial)"
+                "$summaryDisplayReps $repWord (+${summary.totalPartialReps} partial)"
             } else {
-                "${summary.totalFullReps} $repWord"
+                "$summaryDisplayReps $repWord"
             }
 
             val unitLabel = if (unit == WeightUnit.KG) "kg" else "lbs"
@@ -175,14 +176,20 @@ class SessionDetailsViewModel(
                 val isSkipped = performed.isEmpty()
                 val fullReps = performed.sumOf { it.fullReps }
                 val partialReps = performed.sumOf { it.partialReps }
+                val unclassifiedReps = performed.sumOf { set ->
+                    set.repRecords.count {
+                        it.classification == com.ayasheta.pulsesmartgym.core.model.device.RepClassification.COMPLETED_UNCLASSIFIED
+                    }
+                }
+                val displayExReps = if (unclassifiedReps > 0) fullReps + partialReps + unclassifiedReps else fullReps
 
                 val summaryLine = if (isSkipped) {
                     "0 sets • 0 reps (Skipped)"
                 } else {
                     val sWord = if (performed.size == 1) "set" else "sets"
-                    val rWord = if (fullReps == 1) "rep" else "reps"
+                    val rWord = if (displayExReps == 1) "rep" else "reps"
                     val pSuffix = if (partialReps > 0) " (+$partialReps partial)" else ""
-                    "${performed.size} $sWord • $fullReps $rWord$pSuffix"
+                    "${performed.size} $sWord • $displayExReps $rWord$pSuffix"
                 }
 
                 val distinctLoads = performed.mapNotNull { it.actualLoad }.distinctBy { it.grams }
@@ -200,10 +207,14 @@ class SessionDetailsViewModel(
                 }
 
                 val setDetails = performed.map { set ->
+                    val setUnclassified = set.repRecords.count {
+                        it.classification == com.ayasheta.pulsesmartgym.core.model.device.RepClassification.COMPLETED_UNCLASSIFIED
+                    }
+                    val setDisplayReps = if (setUnclassified > 0) set.fullReps + set.partialReps + setUnclassified else set.fullReps
                     val rText = if (set.partialReps > 0) {
-                        "${set.fullReps} reps (+${set.partialReps} partial)"
+                        "$setDisplayReps reps (+${set.partialReps} partial)"
                     } else {
-                        "${set.fullReps} reps"
+                        "$setDisplayReps reps"
                     }
                     val wText = SessionUiMapper.formatWeightLoad(set.actualLoad, unit) ?: "—"
                     val dText = set.durationMs?.let { HistoryUiMapper.formatDurationCompact(it) }

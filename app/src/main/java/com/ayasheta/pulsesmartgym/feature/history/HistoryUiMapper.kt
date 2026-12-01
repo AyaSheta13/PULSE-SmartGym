@@ -36,7 +36,8 @@ object HistoryUiMapper {
         val sessionWord = if (aggregates.totalSessions == 1) "saved session" else "saved sessions"
         val savedSessionsHeadline = "${aggregates.totalSessions} $sessionWord"
 
-        val repsWord = if (aggregates.totalFullReps == 1) "rep" else "reps"
+        val displayTotalReps = if (aggregates.totalUnclassifiedReps > 0) aggregates.totalReps else aggregates.totalFullReps
+        val repsWord = if (displayTotalReps == 1) "rep" else "reps"
         val setsWord = if (aggregates.totalCompletedSets == 1) "set" else "sets"
         val partialSuffix = if (aggregates.totalPartialReps > 0) " (+${aggregates.totalPartialReps} partial)" else ""
         val durationPart = if (aggregates.totalDurationMs > 0L) {
@@ -45,7 +46,7 @@ object HistoryUiMapper {
             ""
         }
         val aggregateMetricsLine =
-            "${aggregates.totalFullReps} $repsWord$partialSuffix • ${aggregates.totalCompletedSets} $setsWord$durationPart"
+            "$displayTotalReps $repsWord$partialSuffix • ${aggregates.totalCompletedSets} $setsWord$durationPart"
 
         val hasPartial = eligible.any { it.status == SessionStatus.PARTIALLY_COMPLETED }
         val currentYear = today.year
@@ -113,11 +114,12 @@ object HistoryUiMapper {
             val word = if (summary.completedSetsCount == 1) "set" else "sets"
             "${summary.completedSetsCount} $word"
         }
-        val repsWord = if (summary.totalFullReps == 1) "rep" else "reps"
+        val rowReps = if (summary.totalUnclassifiedReps > 0) summary.totalReps else summary.totalFullReps
+        val repsWord = if (rowReps == 1) "rep" else "reps"
         val repsLabel = if (summary.totalPartialReps > 0) {
-            "${summary.totalFullReps} $repsWord (+${summary.totalPartialReps}p)"
+            "$rowReps $repsWord (+${summary.totalPartialReps}p)"
         } else {
-            "${summary.totalFullReps} $repsWord"
+            "$rowReps $repsWord"
         }
         val metricsLine = listOfNotNull(durLabel, setsLabel, repsLabel).joinToString(" • ")
 

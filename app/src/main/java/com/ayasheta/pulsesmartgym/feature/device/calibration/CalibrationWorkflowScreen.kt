@@ -1,6 +1,7 @@
 package com.ayasheta.pulsesmartgym.feature.device.calibration
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,7 +39,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -46,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import com.ayasheta.pulsesmartgym.core.designsystem.theme.PulseTheme
 import com.ayasheta.pulsesmartgym.core.model.motion.CalibrationWorkflowStage
 import com.ayasheta.pulsesmartgym.core.model.motion.MountingOrientation
+import com.ayasheta.pulsesmartgym.core.model.motion.SensorPlacement
 import com.ayasheta.pulsesmartgym.feature.workout.components.WorkoutPalette
 
 private val CalBg = Color(0xFFFAF8F7)
@@ -206,6 +214,10 @@ fun CalibrationWorkflowContent(
 
                     SectionCard(title = "1. Attach Sensor") {
                         if (profile != null) {
+                            PlacementDiagramCard(
+                                placement = profile.placement,
+                                orientation = state.selectedMountingOrientation,
+                            )
                             InfoBlock(label = "Exercise", value = entry.exerciseName)
                             InfoBlock(label = "Placement", value = profile.placement.displayName)
                             InfoBlock(
@@ -226,27 +238,29 @@ fun CalibrationWorkflowContent(
                             )
                         }
 
-                        Text(
-                            text = "Switch Exercise",
-                            style = PulseTheme.typography.label.copy(fontWeight = FontWeight.SemiBold),
-                            color = CalTextSecondary,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            state.supportedExercises.forEach { ex ->
-                                val selected = ex.exerciseId == state.selectedExerciseId
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { onSelectExercise(ex.exerciseId) },
-                                    label = { Text(ex.exerciseName, fontSize = 12.sp) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = CalPrimary.copy(alpha = 0.14f),
-                                        selectedLabelColor = CalPrimary,
-                                    ),
-                                    modifier = Modifier.testTag("chip_cal_ex_${ex.exerciseId}"),
-                                )
+                        if (!state.isLockedToWorkoutExercise) {
+                            Text(
+                                text = "Switch Exercise",
+                                style = PulseTheme.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                color = CalTextSecondary,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                state.supportedExercises.forEach { ex ->
+                                    val selected = ex.exerciseId == state.selectedExerciseId
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { onSelectExercise(ex.exerciseId) },
+                                        label = { Text(ex.exerciseName, fontSize = 12.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = CalPrimary.copy(alpha = 0.14f),
+                                            selectedLabelColor = CalPrimary,
+                                        ),
+                                        modifier = Modifier.testTag("chip_cal_ex_${ex.exerciseId}"),
+                                    )
+                                }
                             }
                         }
                     }
@@ -556,5 +570,107 @@ private fun StatusRow(
                 .weight(0.58f)
                 .then(if (valueTag != null) Modifier.testTag(valueTag) else Modifier),
         )
+    }
+}
+
+@Composable
+private fun PlacementDiagramCard(
+    placement: SensorPlacement,
+    orientation: MountingOrientation,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFFF8F7F6))
+            .border(1.dp, CalBorder, RoundedCornerShape(12.dp))
+            .padding(12.dp)
+            .testTag("cal_placement_diagram_${placement.wireKey}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Canvas(
+            modifier = Modifier
+                .width(64.dp)
+                .height(76.dp),
+        ) {
+            val w = size.width
+            val h = size.height
+            val segmentColor = Color(0xFFD6CFC8)
+            val strapColor = Color(0xFF374151)
+
+            when (placement) {
+                SensorPlacement.UPPER_BACK -> {
+                    // Torso silhouette + shoulder blades + center strap
+                    drawRoundRect(
+                        color = segmentColor,
+                        topLeft = Offset(w * 0.16f, h * 0.12f),
+                        size = Size(w * 0.68f, h * 0.76f),
+                        cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
+                    )
+                    drawLine(
+                        color = strapColor,
+                        start = Offset(w * 0.16f, h * 0.34f),
+                        end = Offset(w * 0.84f, h * 0.34f),
+                        strokeWidth = 6.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                    drawRoundRect(
+                        color = CalPrimary,
+                        topLeft = Offset(w * 0.37f, h * 0.24f),
+                        size = Size(w * 0.26f, h * 0.20f),
+                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                    )
+                }
+                SensorPlacement.UPPER_ARM,
+                SensorPlacement.FOREARM,
+                SensorPlacement.THIGH,
+                SensorPlacement.SHANK,
+                -> {
+                    // Upper & lower limb segments with joint divider
+                    drawRoundRect(
+                        color = segmentColor,
+                        topLeft = Offset(w * 0.34f, h * 0.06f),
+                        size = Size(w * 0.32f, h * 0.40f),
+                        cornerRadius = CornerRadius(10.dp.toPx(), 10.dp.toPx()),
+                    )
+                    drawRoundRect(
+                        color = segmentColor,
+                        topLeft = Offset(w * 0.35f, h * 0.50f),
+                        size = Size(w * 0.30f, h * 0.44f),
+                        cornerRadius = CornerRadius(10.dp.toPx(), 10.dp.toPx()),
+                    )
+                    val podY = when (placement) {
+                        SensorPlacement.UPPER_ARM, SensorPlacement.THIGH -> h * 0.26f
+                        else -> h * 0.68f
+                    }
+                    drawLine(
+                        color = strapColor,
+                        start = Offset(w * 0.30f, podY),
+                        end = Offset(w * 0.70f, podY),
+                        strokeWidth = 6.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                    drawRoundRect(
+                        color = CalPrimary,
+                        topLeft = Offset(w * 0.54f, podY - h * 0.09f),
+                        size = Size(w * 0.22f, h * 0.18f),
+                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                    )
+                }
+            }
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "Target Zone: ${placement.displayName}",
+                style = PulseTheme.typography.label.copy(fontWeight = FontWeight.Bold),
+                color = CalTextPrimary,
+            )
+            Text(
+                text = "Pod Housing: ${orientation.shortLabel} (${orientation.plainDescription})",
+                style = PulseTheme.typography.contentPrimary.copy(fontSize = 12.sp),
+                color = CalTextSecondary,
+            )
+        }
     }
 }
