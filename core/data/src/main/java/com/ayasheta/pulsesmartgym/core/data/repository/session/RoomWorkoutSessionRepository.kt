@@ -249,7 +249,14 @@ class RoomWorkoutSessionRepository(
         PulseValidators.validateSetIndex(request.setIndex)?.let {
             return RecordSetResult.ValidationError(it)
         }
-        PulseValidators.validatePerformedReps(request.fullReps, request.partialReps)?.let {
+        val unclassifiedCount = request.repRecords.count {
+            it.classification == RepClassification.COMPLETED_UNCLASSIFIED
+        }
+        PulseValidators.validatePerformedReps(
+            fullReps = request.fullReps,
+            partialReps = request.partialReps,
+            unclassifiedReps = unclassifiedCount,
+        )?.let {
             return RecordSetResult.ValidationError(it)
         }
         validateRepRecords(request)?.let {
@@ -425,6 +432,7 @@ class RoomWorkoutSessionRepository(
             when (rep.classification) {
                 RepClassification.FULL -> fullCount += 1
                 RepClassification.PARTIAL -> partialCount += 1
+                RepClassification.COMPLETED_UNCLASSIFIED -> Unit
             }
         }
         if (fullCount != request.fullReps || partialCount != request.partialReps) {
@@ -620,5 +628,9 @@ class RoomWorkoutSessionRepository(
         calibrationRevision = rep.calibrationRevision,
         recordedAtEpochMs = rep.recordedAtEpochMs,
         metricDefinition = rep.metricDefinition,
+        algorithmVersion = rep.algorithmVersion,
+        trackingStrategy = rep.trackingStrategy,
+        confidence = rep.confidence,
+        qualityNote = rep.qualityNote,
     )
 }

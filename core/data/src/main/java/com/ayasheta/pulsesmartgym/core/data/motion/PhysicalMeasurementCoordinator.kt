@@ -224,6 +224,14 @@ class PhysicalMeasurementCoordinator(
             val ctx = _activeContext.value ?: return@attachAuthoritativeConsumer DeliveryTerminalOutcome.REJECTED
             val m = delivery.measurement
             // F15: Validate measurement metadata at delivery boundary; never overwrite mismatches
+            val strategyValid = when (m.strategyType) {
+                com.ayasheta.pulsesmartgym.core.model.motion.MotionTrackingStrategyType.LINEAR_CYCLE ->
+                    m.romDeg == null &&
+                        m.totalDurationMs > 0L &&
+                        (m.peakDynamicAccelMps2?.let { it.isFinite() && it > 0.0 } == true)
+                else ->
+                    m.romDeg != null && m.romDeg!!.isFinite() && m.romDeg!! > 0.0
+            }
             if (delivery.windowId != ctx.windowId ||
                 m.windowId != ctx.windowId ||
                 m.connectionGeneration != ctx.connectionGeneration ||
@@ -231,8 +239,7 @@ class PhysicalMeasurementCoordinator(
                 m.profileId != ctx.profileId ||
                 m.profileVersion != ctx.profileVersion ||
                 m.calibrationRevision != ctx.calibrationRevision ||
-                !m.romDeg.isFinite() ||
-                m.romDeg <= 0.0
+                !strategyValid
             ) {
                 _deliveryErrors.tryEmit("Metadata mismatch for ${delivery.eventId} (win=${m.windowId}, gen=${m.connectionGeneration}, epoch=${m.streamEpoch})")
                 return@attachAuthoritativeConsumer DeliveryTerminalOutcome.REJECTED
@@ -277,6 +284,10 @@ class PhysicalMeasurementCoordinator(
                 calibrationRevision = m.calibrationRevision,
                 recordedAtEpochMs = timeProviderMs(),
                 metricDefinition = m.metricDefinition,
+                algorithmVersion = m.algorithmVersion.name,
+                trackingStrategy = m.strategyType.name,
+                confidence = m.confidence,
+                qualityNote = m.rejectionReason,
             )
             _diagnosticRepEvents.tryEmit(repEvent)
 
@@ -429,9 +440,9 @@ class PhysicalMeasurementCoordinator(
             confirmedMatchesConnection &&
             confirmed?.record != null &&
             confirmed.record.firmwareSignature == fwSig &&
-            areMotionFamiliesCompatibleForPlacementReuse(confirmed.motionFamily, profile.motionFamily)
+            isCalibrationReusableForProfile(confirmed.record.exerciseId, confirmed.motionFamily, profile)
         ) {
-            // Reuse compatible same-placement calibration within the active connection
+            // Reuse compatible same-placement & same-posture calibration within the active connection
             record = confirmed.record.copy(
                 exerciseId = entry.exerciseId,
                 profileId = profile.profileId,
@@ -474,7 +485,7 @@ class PhysicalMeasurementCoordinator(
                 confirmed.profileVersion == profile.profileVersion &&
                 confirmed.calibrationRevision == record.calibrationRevision
             val reusablePlacementConfirmed = confirmedMatchesConnection &&
-                areMotionFamiliesCompatibleForPlacementReuse(confirmed!!.motionFamily, profile.motionFamily) &&
+                isCalibrationReusableForProfile(confirmed!!.record?.exerciseId, confirmed.motionFamily, profile) &&
                 confirmed.calibrationRevision == record.calibrationRevision
             if (!sameProfileConfirmed && !reusablePlacementConfirmed) {
                 return PhysicalReadinessResult.CalibrationRequired(
@@ -487,18 +498,19 @@ class PhysicalMeasurementCoordinator(
         return PhysicalReadinessResult.Ready(entry, profile, record)
     }
 
-    private fun areMotionFamiliesCompatibleForPlacementReuse(
+    private fun isCalibrationReusableForProfile(
+        confirmedExerciseId: String?,
         confirmedFamily: ExerciseMotionFamily?,
-        targetFamily: ExerciseMotionFamily,
+        targetProfile: ExerciseMotionProfile,
     ): Boolean {
-        if (confirmedFamily == null || confirmedFamily == targetFamily) return true
-        val upperBodyGroups = setOf(
-            ExerciseMotionFamily.ELBOW_FLEXION,
-            ExerciseMotionFamily.SHOULDER_RAISE,
-            ExerciseMotionFamily.PRESS,
-            ExerciseMotionFamily.ROW_PULL,
-        )
-        return confirmedFamily in upperBodyGroups && targetFamily in upperBodyGroups
+        val sourceProfile = PhysicalImuExerciseCatalog.findProfile(confirmedExerciseId)
+        if (sourceProfile != null) {
+            return sourceProfile.placement == targetProfile.placement &&
+                sourceProfile.motionFamily == targetProfile.motionFamily &&
+                sourceProfile.strategyType == targetProfile.strategyType &&
+                sourceProfile.directionUp == targetProfile.directionUp
+        }
+        return confirmedFamily != null && confirmedFamily == targetProfile.motionFamily
     }
 
     /**

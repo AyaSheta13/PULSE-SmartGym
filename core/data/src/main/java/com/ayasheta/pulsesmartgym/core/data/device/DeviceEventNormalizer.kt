@@ -121,6 +121,10 @@ object DeviceEventNormalizer {
             calibrationRevision = event.calibrationRevision,
             recordedAtEpochMs = event.recordedAtEpochMs,
             metricDefinition = event.metricDefinition,
+            algorithmVersion = event.algorithmVersion,
+            trackingStrategy = event.trackingStrategy,
+            confidence = event.confidence,
+            qualityNote = event.qualityNote,
         )
         return NormalizedRepResult.Accepted(measurement)
     }

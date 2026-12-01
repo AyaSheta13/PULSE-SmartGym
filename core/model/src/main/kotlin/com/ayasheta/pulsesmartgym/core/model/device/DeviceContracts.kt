@@ -30,6 +30,7 @@ enum class MeasurementOrigin {
 enum class RepClassification {
     FULL,
     PARTIAL,
+    COMPLETED_UNCLASSIFIED,
 }
 
 data class RepMeasurement(
@@ -51,4 +52,8 @@ data class RepMeasurement(
     val calibrationRevision: Long? = null,
     val recordedAtEpochMs: Long? = null,
     val metricDefinition: String? = null,
+    val algorithmVersion: String? = null,
+    val trackingStrategy: String? = null,
+    val confidence: Float? = null,
+    val qualityNote: String? = null,
 )

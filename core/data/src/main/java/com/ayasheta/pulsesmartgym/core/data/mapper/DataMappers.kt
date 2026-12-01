@@ -88,6 +88,10 @@ internal fun RepRecordEntity.toDomain(): RepMeasurement = RepMeasurement(
     calibrationRevision = calibrationRevision,
     recordedAtEpochMs = recordedAtEpochMs,
     metricDefinition = metricDefinition,
+    algorithmVersion = algorithmVersion,
+    trackingStrategy = trackingStrategy,
+    confidence = confidence,
+    qualityNote = qualityNote,
 )
 
 internal fun PerformedSetEntity.toDomain(repRecords: List<RepMeasurement> = emptyList()): PerformedSet = PerformedSet(
