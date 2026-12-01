@@ -161,8 +161,6 @@ class H7_1FullCalibrateAndWorkoutE2ETest {
                     ),
                 )
                 calVm.selectExercise("ex_bicep_curl")
-                calVm.proceedFromReadiness()
-                calVm.proceedToFirmwareCalibration()
 
                 // Respond to CAL command (opcode 0x01) and emit stationary compensated samples
                 val responderJob = launch {
@@ -184,14 +182,6 @@ class H7_1FullCalibrateAndWorkoutE2ETest {
                     )
                 }
 
-                calVm.triggerFirmwareGyroCal()
-                kotlinx.coroutines.withTimeout(4_000) {
-                    calVm.uiState.first {
-                        it.firmwareCalibrationPhase == com.ayasheta.pulsesmartgym.core.model.device.CalibrationPhase.CALIBRATED
-                    }
-                }
-                calVm.proceedToBaselineCapture()
-
                 // Drain 2-packet mode-transition grace window from CAL before starting baseline capture
                 for (warmup in 0 until 2) {
                     val warmupBatch = (0 until 5).map { j ->
@@ -208,7 +198,10 @@ class H7_1FullCalibrateAndWorkoutE2ETest {
                 delay(30)
 
                 val captureJob = launch {
-                    delay(80)
+                    calVm.uiState.first {
+                        it.holdStillStatusText.contains("capturing", ignoreCase = true)
+                    }
+                    delay(40)
                     val stationary = (0 until 45).map { i ->
                         doubleArrayOf(200_000.0 + i * 10_000.0, 0.0, 9.80665, 0.0)
                     }
@@ -223,9 +216,12 @@ class H7_1FullCalibrateAndWorkoutE2ETest {
                         delay(20)
                     }
                 }
-                calVm.startBaselineCapture()
+                calVm.uiState.first {
+                    it.isPhysicalBleConnected && it.isStatusValidated && it.isImuHealthy && it.isStreamFresh
+                }
+                calVm.proceedToHoldStill()
                 kotlinx.coroutines.withTimeout(6_000) {
-                    calVm.uiState.first { it.stage == CalibrationWorkflowStage.CALIBRATION_SUMMARY && it.savedRecord != null }
+                    calVm.uiState.first { it.stage == CalibrationWorkflowStage.MOTION_CHECK && it.savedRecord != null }
                 }
                 responderJob.cancel()
                 captureJob.cancel()
@@ -329,7 +325,7 @@ class H7_1FullCalibrateAndWorkoutE2ETest {
                 assertEquals(RepClassification.PARTIAL, set.repRecords[1].classification)
                 assertEquals(MeasurementOrigin.SENSOR_TELEMETRY, set.repRecords[0].origin)
                 assertEquals("bicep_curl_forearm", set.profileId)
-                assertEquals(PhysicalMeasurementCoordinator.METRIC_DEFINITION_PITCH_DEG_DYNAMIC_ACCEL_RESIDUAL, set.repRecords[0].metricDefinition)
+                assertEquals("QUATERNION_EXCURSION_DEG", set.repRecords[0].metricDefinition)
                 assertTrue(!set.trackingWindowId.isNullOrBlank())
             }
         } finally {

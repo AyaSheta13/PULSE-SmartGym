@@ -31,6 +31,7 @@ import com.ayasheta.pulsesmartgym.feature.device.calibration.CalibrationWorkflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
@@ -119,23 +120,20 @@ class H4CalibrationWorkflowUiTest {
                         vm.uiState.value.isStreamFresh
                 }.getOrDefault(false)
             }
-            composeRule.onNodeWithTag("cal_ex_ex_back_squat").performScrollTo().performClick()
+            composeRule.onNodeWithTag("cal_stage_title").assertTextContains("Step 1 of 3", substring = true)
+            composeRule.onNodeWithTag("chip_cal_ex_ex_bicep_curl").performScrollTo().performClick()
             composeRule.waitForIdle()
-            saveCalScreenshot("cal_step1_choose_exercise")
-            composeRule.onNodeWithTag("button_cal_next_placement").performScrollTo().performClick()
-            composeRule.onNodeWithText("Front or outer mid-thigh").assertIsDisplayed()
-            saveCalScreenshot("cal_step2_mount_sensor")
-            composeRule.onNodeWithTag("button_cal_next_orientation").performScrollTo().performClick()
-            composeRule.onNodeWithTag("cal_orient_IDENTITY").performScrollTo().assertIsDisplayed()
-            saveCalScreenshot("cal_step3_choose_orientation")
+            composeRule.onNodeWithTag("option_orientation_identity").performScrollTo().assertIsDisplayed()
+            saveCalScreenshot("v2_cal_step1_attach")
 
-            // Confirm orientation -> Firmware Gyro Cal
-            composeRule.onNodeWithTag("button_cal_next_firmware").performScrollTo().performClick()
-            composeRule.onNodeWithTag("button_cal_next_baseline").assertIsNotEnabled()
-            saveCalScreenshot("cal_step4_firmware_cal")
+            // Step 1 -> Step 2: Hold Still (auto-sends CAL + captures baseline)
+            composeRule.onNodeWithTag("button_cal_proceed_hold_still").performScrollTo().performClick()
+            composeRule.waitUntil(3_000) {
+                vm.uiState.value.stage == com.ayasheta.pulsesmartgym.core.model.motion.CalibrationWorkflowStage.HOLD_STILL
+            }
+            saveCalScreenshot("v2_cal_step2_hold_still")
 
-            // Send CAL and simulate firmware motion rejection first
-            composeRule.onNodeWithTag("button_cal_send_ble_cal").performScrollTo().performClick()
+            // Simulate firmware motion rejection first
             runBlocking {
                 transport.emit(
                     BleTransportEvent.NotificationReceived(
@@ -147,15 +145,26 @@ class H4CalibrationWorkflowUiTest {
             }
             composeRule.waitUntil(5_000) {
                 runCatching {
-                    composeRule.onNodeWithTag("cal_firmware_error").assertIsDisplayed()
+                    composeRule.onNodeWithTag("text_cal_hold_still_error").assertIsDisplayed()
                     true
                 }.getOrDefault(false)
             }
-            composeRule.onNodeWithTag("button_cal_next_baseline").assertIsNotEnabled()
 
-            // Retry CAL -> Firmware reports CALIBRATED
-            composeRule.onNodeWithTag("button_cal_send_ble_cal").performScrollTo().performClick()
+            // Retry Hold Still -> Firmware reports CALIBRATED + stationary samples
+            composeRule.onNodeWithTag("button_cal_retry_hold_still").performScrollTo().performClick()
             runBlocking {
+                kotlinx.coroutines.withTimeout(3_000) {
+                    vm.uiState.first { it.isCalibratingHoldStill }
+                }
+                kotlinx.coroutines.delay(150)
+                transport.emit(
+                    BleTransportEvent.NotificationReceived(
+                        BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
+                        buildStatusPacket(flags = 0x15), // IMU_OK | CALIBRATING | STREAMING
+                        connectionToken = 1L,
+                    ),
+                )
+                kotlinx.coroutines.delay(40)
                 transport.emit(
                     BleTransportEvent.NotificationReceived(
                         BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
@@ -163,17 +172,18 @@ class H4CalibrationWorkflowUiTest {
                         connectionToken = 1L,
                     ),
                 )
-            }
-            composeRule.waitUntil(5_000) {
-                runCatching {
-                    composeRule.onNodeWithTag("button_cal_next_baseline").assertIsEnabled()
-                    true
-                }.getOrDefault(false)
-            }
-            composeRule.onNodeWithTag("button_cal_next_baseline").performScrollTo().performClick()
-
-            // Drain the 2-packet mode-transition grace window from CAL before starting baseline capture
-            runBlocking {
+                val waited = kotlinx.coroutines.withTimeoutOrNull(4_000) {
+                    vm.uiState.first { it.holdStillStatusText.contains("capturing", ignoreCase = true) }
+                }
+                if (waited == null) {
+                    val s = vm.uiState.value
+                    throw AssertionError(
+                        "Never entered capturing: stage=${s.stage}, isCal=${s.isCalibratingHoldStill}, " +
+                            "fwPhase=${s.firmwareCalibrationPhase}, status=${s.holdStillStatusText}, " +
+                            "err=${s.holdStillError}, readinessErr=${s.readinessError}, fwErr=${s.firmwareCalError}",
+                    )
+                }
+                kotlinx.coroutines.delay(40)
                 for (warmup in 0 until 2) {
                     val payload = buildStationaryBatch5(seq = warmup + 1, t0Us = (warmup * 50_000L) + 900_000L)
                     transport.emit(
@@ -184,13 +194,6 @@ class H4CalibrationWorkflowUiTest {
                         ),
                     )
                 }
-            }
-
-            // Start stationary baseline capture and stream 15 stationary samples (3 x 5-sample packets)
-            composeRule.onNodeWithTag("button_cal_start_capture").performScrollTo().performClick()
-            composeRule.waitForIdle()
-            runBlocking {
-                kotlinx.coroutines.delay(50)
                 for (pkt in 0 until 3) {
                     val payload = buildStationaryBatch5(seq = pkt + 3, t0Us = (pkt * 50_000L) + 1_000_000L)
                     transport.emit(
@@ -205,24 +208,21 @@ class H4CalibrationWorkflowUiTest {
 
             try {
                 composeRule.waitUntil(5_000) {
-                    runCatching {
-                        composeRule.onNodeWithTag("cal_result_status").assertTextContains("Ready")
-                        true
-                    }.getOrDefault(false)
+                    vm.uiState.value.stage == com.ayasheta.pulsesmartgym.core.model.motion.CalibrationWorkflowStage.MOTION_CHECK &&
+                        vm.uiState.value.savedRecord != null
                 }
             } catch (t: Throwable) {
+                val s = vm.uiState.value
                 throw AssertionError(
-                    "Timed out waiting for Ready. Actual state: stage=${vm.uiState.value.stage}, " +
-                        "captured=${vm.uiState.value.capturedSamples}/${vm.uiState.value.targetSamples}, " +
-                        "isCapturing=${vm.uiState.value.isCapturingBaseline}, " +
-                        "isReady=${vm.uiState.value.isReadyForMeasurement}, " +
-                        "issues=${vm.uiState.value.qualityReport?.issues}, " +
-                        "readinessErr=${vm.uiState.value.readinessError}",
+                    "Timed out at MOTION_CHECK: stage=${s.stage}, captured=${s.capturedSamples}/${s.targetSamples}, " +
+                        "isCal=${s.isCalibratingHoldStill}, holdErr=${s.holdStillError}, " +
+                        "issues=${s.qualityReport?.issues}, saved=${s.savedRecord != null}",
                     t,
                 )
             }
+            composeRule.onNodeWithTag("cal_stage_title").assertTextContains("Step 3 of 3", substring = true)
             composeRule.onNodeWithTag("button_cal_manual_fallback").assertIsDisplayed()
-            saveCalScreenshot("cal_step6_summary")
+            saveCalScreenshot("v2_cal_step3_motion_check")
         } finally {
             isolated.close()
         }

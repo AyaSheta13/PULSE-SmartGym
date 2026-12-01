@@ -209,7 +209,13 @@ class H7_1HardeningRegressionTest {
             makeSample(110_000L, pitchDeg = 0.0, rateDps = 0.0),
         )
         transport.emit(BleTransportEvent.NotificationReceived(BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID, encodeBatch(seq++, postReboot), 1L))
-        delay(350)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            kotlinx.coroutines.withTimeout(2_000) {
+                while (healthEvents.none { it is WindowHealthEvent.Suspended && it.windowId == start2.context.windowId }) {
+                    delay(20)
+                }
+            }
+        }
         assertTrue(
             "Expected WindowHealthEvent.Suspended for ${start2.context.windowId}, got=$healthEvents, activeCtx=${coordinator.activeContext.value}, streamEpoch=${repo.diagnostics.value.latestImuSample?.streamEpoch}",
             healthEvents.any { it is WindowHealthEvent.Suspended && it.windowId == start2.context.windowId },

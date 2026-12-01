@@ -149,7 +149,7 @@ class H5CoordinatorAndCalibrationRegressionTest {
         )
 
         // Manual-only exercise must remain UnsupportedExercise even when calibrated
-        val unsupported = coordinator.resolveReadiness("owner-1", "ex_leg_extension")
+        val unsupported = coordinator.resolveReadiness("owner-1", "ex_calf_raise")
         assertTrue(unsupported is PhysicalReadinessResult.UnsupportedExercise)
 
         // F13: Connected & streaming status without any delivered IMU sample -> DeviceNotReady
@@ -160,7 +160,13 @@ class H5CoordinatorAndCalibrationRegressionTest {
         var seq = 0
         val warmupSample = generatePitchCycle(directionUp = true, amplitudesDeg = emptyList(), upSec = 0.0, holdSec = 0.0, downSec = 0.0, preSamples = 2, startTsUs = 900_000L)
         transport.emit(BleTransportEvent.NotificationReceived(BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID, encodeBatch(seq++, warmupSample), 1L))
-        delay(20)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            kotlinx.coroutines.withTimeout(2_000) {
+                while (repo.diagnostics.value.latestImuSample == null) {
+                    delay(10)
+                }
+            }
+        }
 
         // Missing calibration -> CalibrationRequired
         val needsCal = coordinator.resolveReadiness("owner-1", "ex_bicep_curl")
@@ -214,10 +220,19 @@ class H5CoordinatorAndCalibrationRegressionTest {
         }
 
         val curlSamples = generatePitchCycle(directionUp = true, amplitudesDeg = listOf(110.0, 75.0), upSec = 1.0, holdSec = 0.2, downSec = 1.4)
-        curlSamples.chunked(5).forEach { batch ->
+        curlSamples.chunked(5).forEachIndexed { idx, batch ->
             transport.emit(BleTransportEvent.NotificationReceived(BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID, encodeBatch(seq++, batch), 1L))
+            if (idx % 10 == 0) {
+                kotlinx.coroutines.yield()
+            }
         }
-        delay(80)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (collectedReps.size < 2 && System.currentTimeMillis() < deadline) {
+                delay(10)
+            }
+        }
+        assertEquals(2, collectedReps.size)
 
         assertEquals(2, collectedReps.size)
         assertEquals(RepClassification.FULL, collectedReps[0].classification)
@@ -309,6 +324,101 @@ class H5CoordinatorAndCalibrationRegressionTest {
             repeat(30) { add(0.0, 0.0) }
         }
         return out
+    }
+
+    @Test
+    fun v2CalibrationReusePolicy_reusesCompatiblePlacementAndInvalidatesOnIncompatibleOrReconnect() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val transport = FakeTransport()
+        val dataSource = RealBleDeviceDataSource(
+            transport = transport,
+            initialConfig = BleProtocolConfig.pulseImuV1Config(),
+            scope = backgroundScope,
+        )
+        val repo = DefaultDeviceRepository(FakeDeviceDataSource(), dataSource).apply {
+            selectProvider(DeviceProviderType.REAL_BLE)
+        }
+        val calRepo = InMemoryCalibrationRepo()
+        val adapter = PulseMotionPipelineAdapter(repo, parentScope = backgroundScope, engineDispatcher = dispatcher)
+        val coordinator = PhysicalMeasurementCoordinator(
+            deviceRepository = repo,
+            calibrationRepository = calRepo,
+            pipelineAdapter = adapter,
+            scope = backgroundScope,
+            requireRuntimePlacementConfirmation = true,
+            maxSampleStalenessMs = 60_000L,
+        )
+
+        val devId = "AA:BB:CC:DD:EE:88"
+        val pod = DeviceDescriptor(
+            id = devId,
+            name = "PULSE-IMU-01",
+            profileLabel = "BLE",
+            signalLabel = "-40 dBm",
+            providerType = DeviceProviderType.REAL_BLE,
+            isSimulated = false,
+        )
+        repo.startScan()
+        transport.emit(BleTransportEvent.DeviceDiscovered(pod))
+        repo.connect(devId)
+        transport.emit(BleTransportEvent.GattConnected(devId, "PULSE-IMU-01", 1L))
+        transport.emit(BleTransportEvent.MtuNegotiated(247, 244, 1L))
+        transport.emit(BleTransportEvent.ServicesDiscovered(listOf(BleProtocolConfig.PULSE_IMU_SERVICE_UUID), 1L))
+        transport.emit(BleTransportEvent.NotificationsSubscribed(BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID, 1L))
+        transport.emit(BleTransportEvent.NotificationsSubscribed(BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID, 1L))
+        transport.emit(BleTransportEvent.NotificationReceived(BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID, statusPacket(flags = 0x13, whoAmI = 0x6A), 1L))
+        transport.emit(BleTransportEvent.NotificationReceived(BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID, encodeBatch(1, generatePitchCycle(true, emptyList(), 0.5, 0.1, 0.5, preSamples = 5)), 1L))
+
+        val curlProfile = PhysicalImuExerciseCatalog.findProfile("ex_bicep_curl")!!
+        val curlCal = ScopedCalibrationRecord(
+            ownerId = "owner-1",
+            deviceId = devId,
+            firmwareSignature = "PULSE_IMU_V1|whoAmI=106",
+            exerciseId = "ex_bicep_curl",
+            profileId = curlProfile.profileId,
+            profileVersion = curlProfile.profileVersion,
+            placement = SensorPlacement.FOREARM,
+            mountingOrientation = MountingOrientation.IDENTITY,
+            gyroBiasXDps = 0f,
+            gyroBiasYDps = 0f,
+            gyroBiasZDps = 0f,
+            referenceRollDeg = 0f,
+            referencePitchDeg = 0f,
+            confidence = 0.95f,
+            calibrationRevision = 100L,
+            calibratedAtEpochMs = 100L,
+        )
+        calRepo.saveValidCalibration(curlCal)
+        coordinator.confirmPlacementForCurrentSession(
+            ownerId = "owner-1",
+            deviceId = devId,
+            profileId = curlProfile.profileId,
+            profileVersion = curlProfile.profileVersion,
+            placement = SensorPlacement.FOREARM,
+            calibrationRevision = 100L,
+            motionFamily = curlProfile.motionFamily,
+            record = curlCal,
+        )
+
+        // Same placement (FOREARM) in same connection -> Preacher Curl & Tricep Pushdown reuse calibration!
+        assertTrue(coordinator.resolveReadiness("owner-1", "ex_db_preacher_curl") is PhysicalReadinessResult.Ready)
+        assertTrue(coordinator.resolveReadiness("owner-1", "ex_tricep_pushdown") is PhysicalReadinessResult.Ready)
+
+        // Incompatible placement (THIGH) -> still requires calibration!
+        assertTrue(coordinator.resolveReadiness("owner-1", "ex_back_squat") is PhysicalReadinessResult.CalibrationRequired)
+
+        // Reconnect (new connectionGeneration) -> requires fresh confirmation!
+        transport.emit(BleTransportEvent.Disconnected(status = 8, unexpected = true, connectionToken = 1L))
+        repo.connect(devId)
+        transport.emit(BleTransportEvent.GattConnected(devId, "PULSE-IMU-01", 2L))
+        transport.emit(BleTransportEvent.MtuNegotiated(247, 244, 2L))
+        transport.emit(BleTransportEvent.ServicesDiscovered(listOf(BleProtocolConfig.PULSE_IMU_SERVICE_UUID), 2L))
+        transport.emit(BleTransportEvent.NotificationsSubscribed(BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID, 2L))
+        transport.emit(BleTransportEvent.NotificationsSubscribed(BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID, 2L))
+        transport.emit(BleTransportEvent.NotificationReceived(BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID, statusPacket(flags = 0x13, whoAmI = 0x6A), 2L))
+        transport.emit(BleTransportEvent.NotificationReceived(BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID, encodeBatch(2, generatePitchCycle(true, emptyList(), 0.5, 0.1, 0.5, preSamples = 5, startTsUs = 1_200_000L)), 2L))
+
+        assertTrue(coordinator.resolveReadiness("owner-1", "ex_db_preacher_curl") !is PhysicalReadinessResult.Ready)
     }
 
     private class InMemoryCalibrationRepo : CalibrationRepository {
