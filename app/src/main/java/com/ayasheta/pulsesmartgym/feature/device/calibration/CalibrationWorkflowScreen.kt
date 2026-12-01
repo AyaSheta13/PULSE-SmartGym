@@ -44,10 +44,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ayasheta.pulsesmartgym.core.designsystem.theme.PulseTheme
-import com.ayasheta.pulsesmartgym.core.model.device.CalibrationPhase
-import com.ayasheta.pulsesmartgym.core.model.device.CommandExecutionState
 import com.ayasheta.pulsesmartgym.core.model.motion.CalibrationWorkflowStage
-import com.ayasheta.pulsesmartgym.core.model.motion.ExerciseSupportLevel
 import com.ayasheta.pulsesmartgym.core.model.motion.MountingOrientation
 import com.ayasheta.pulsesmartgym.feature.workout.components.WorkoutPalette
 
@@ -76,13 +73,10 @@ fun CalibrationWorkflowScreen(
         onBackClick = onBackClick,
         onSelectExercise = viewModel::selectExercise,
         onSelectOrientation = viewModel::selectMountingOrientation,
-        onProceedFromReadiness = viewModel::proceedFromReadiness,
-        onProceedToOrientation = viewModel::proceedToOrientation,
-        onProceedToFirmwareCal = viewModel::proceedToFirmwareCalibration,
-        onTriggerFirmwareCal = viewModel::triggerFirmwareGyroCal,
-        onProceedToBaseline = viewModel::proceedToBaselineCapture,
-        onStartBaselineCapture = viewModel::startBaselineCapture,
-        onCancelBaselineCapture = viewModel::cancelBaselineCapture,
+        onProceedToHoldStill = viewModel::proceedToHoldStill,
+        onRetryHoldStill = viewModel::startHoldStillCalibration,
+        onCancelCalibration = viewModel::cancelBaselineCapture,
+        onRetryMotionCheck = viewModel::startMotionCheck,
         onRetryFromPlacement = viewModel::retryFromPlacement,
         onBackStage = viewModel::goBackStage,
         onContinueManualWorkout = onContinueManualWorkout,
@@ -98,13 +92,10 @@ fun CalibrationWorkflowContent(
     onBackClick: () -> Unit,
     onSelectExercise: (String) -> Unit,
     onSelectOrientation: (MountingOrientation) -> Unit,
-    onProceedFromReadiness: () -> Unit,
-    onProceedToOrientation: () -> Unit,
-    onProceedToFirmwareCal: () -> Unit,
-    onTriggerFirmwareCal: () -> Unit,
-    onProceedToBaseline: () -> Unit,
-    onStartBaselineCapture: () -> Unit,
-    onCancelBaselineCapture: () -> Unit,
+    onProceedToHoldStill: () -> Unit,
+    onRetryHoldStill: () -> Unit,
+    onCancelCalibration: () -> Unit,
+    onRetryMotionCheck: () -> Unit,
     onRetryFromPlacement: () -> Unit,
     onBackStage: () -> Unit,
     onContinueManualWorkout: () -> Unit,
@@ -131,7 +122,7 @@ fun CalibrationWorkflowContent(
                 Text("‹", style = PulseTheme.typography.sectionTitle.copy(fontSize = 26.sp), color = CalTextPrimary)
             }
             Text(
-                text = "Sensor Calibration",
+                text = "Guided Sensor Setup",
                 style = PulseTheme.typography.cardTitle.copy(fontWeight = FontWeight.Bold),
                 color = CalTextPrimary,
             )
@@ -169,7 +160,7 @@ fun CalibrationWorkflowContent(
             }
 
             when (state.stage) {
-                CalibrationWorkflowStage.CHOOSE_EXERCISE -> {
+                CalibrationWorkflowStage.ATTACH_SENSOR -> {
                     val sensorReady = state.isPhysicalBleConnected &&
                         state.isStatusValidated &&
                         state.isImuHealthy &&
@@ -199,7 +190,7 @@ fun CalibrationWorkflowContent(
                                 )
                                 Text(
                                     text = if (!state.isPhysicalBleConnected) {
-                                        "Connect your PULSE sensor from My Device before starting calibration."
+                                        "Connect your PULSE sensor from My Device before starting setup."
                                     } else {
                                         "Waiting for live data from your PULSE sensor..."
                                     },
@@ -210,67 +201,100 @@ fun CalibrationWorkflowContent(
                         }
                     }
 
-                    SectionCard(title = "Auto-Tracked Exercises") {
+                    val entry = state.selectedEntry
+                    val profile = entry?.profile
+
+                    SectionCard(title = "1. Attach Sensor") {
+                        if (profile != null) {
+                            InfoBlock(label = "Exercise", value = entry.exerciseName)
+                            InfoBlock(label = "Placement", value = profile.placement.displayName)
+                            InfoBlock(
+                                label = "How to Strap",
+                                value = entry.placementInstruction?.mountingOrientationDesc
+                                    ?: "Strap snugly on your ${profile.placement.displayName.lowercase()}.",
+                            )
+                            InfoBlock(
+                                label = "Starting Posture",
+                                value = entry.placementInstruction?.startingPosture
+                                    ?: "Hold your natural starting position.",
+                            )
+                        } else {
+                            Text(
+                                text = "${entry?.exerciseName ?: "This exercise"} uses Manual Mode and does not require sensor setup.",
+                                style = PulseTheme.typography.contentPrimary,
+                                color = CalTextSecondary,
+                            )
+                        }
+
                         Text(
-                            text = "Select an exercise to set up automatic rep counting and form metrics.",
-                            style = PulseTheme.typography.contentPrimary.copy(fontSize = 13.sp),
+                            text = "Switch Exercise",
+                            style = PulseTheme.typography.label.copy(fontWeight = FontWeight.SemiBold),
                             color = CalTextSecondary,
                         )
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            (state.readyExercises + state.candidateExercises).forEach { entry ->
-                                val isBeta = entry.supportLevel == ExerciseSupportLevel.AUTO_TRACKING_CANDIDATE
-                                val label = if (isBeta) "${entry.exerciseName} (Beta)" else entry.exerciseName
+                            state.supportedExercises.forEach { ex ->
+                                val selected = ex.exerciseId == state.selectedExerciseId
                                 FilterChip(
-                                    selected = entry.exerciseId == state.selectedExerciseId,
-                                    onClick = { onSelectExercise(entry.exerciseId) },
-                                    label = { Text(label, fontSize = 13.sp) },
+                                    selected = selected,
+                                    onClick = { onSelectExercise(ex.exerciseId) },
+                                    label = { Text(ex.exerciseName, fontSize = 12.sp) },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = Color(0xFFFFEFEA),
+                                        selectedContainerColor = CalPrimary.copy(alpha = 0.14f),
                                         selectedLabelColor = CalPrimary,
                                     ),
-                                    modifier = Modifier.testTag("cal_ex_${entry.exerciseId}"),
+                                    modifier = Modifier.testTag("chip_cal_ex_${ex.exerciseId}"),
                                 )
                             }
-                        }
-
-                        state.selectedEntry?.takeIf { it.profile != null }?.let { entry ->
-                            InfoBlock(
-                                label = "Sensor Placement",
-                                value = "${entry.placementInstruction?.placement?.displayName ?: "Forearm"} · ${entry.motionFamily.displayName}",
-                            )
                         }
                     }
 
-                    if (state.manualExercises.isNotEmpty()) {
-                        SectionCard(title = "Manual-Only Exercises") {
+                    if (profile != null) {
+                        SectionCard(title = "Sensor Orientation") {
                             Text(
-                                text = "These exercises are logged manually and do not use automatic sensor tracking yet.",
+                                text = "Choose how the pod sits on your ${profile.placement.displayName.lowercase()}.",
                                 style = PulseTheme.typography.contentPrimary.copy(fontSize = 13.sp),
                                 color = CalTextSecondary,
                             )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                state.manualExercises.forEach { entry ->
-                                    FilterChip(
-                                        selected = entry.exerciseId == state.selectedExerciseId,
-                                        onClick = { onSelectExercise(entry.exerciseId) },
-                                        label = { Text(entry.exerciseName, fontSize = 12.sp) },
-                                        modifier = Modifier.testTag("cal_ex_${entry.exerciseId}"),
-                                    )
+                            MountingOrientation.entries.forEach { orientation ->
+                                val selected = state.selectedMountingOrientation == orientation
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) CalPrimary.copy(alpha = 0.08f) else Color(0xFFF8F7F6),
+                                    border = BorderStroke(1.dp, if (selected) CalPrimary else CalBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onSelectOrientation(orientation) }
+                                        .testTag("option_orientation_${orientation.name.lowercase()}"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clip(CircleShape)
+                                                .background(if (selected) CalPrimary else Color.Transparent)
+                                                .border(2.dp, if (selected) CalPrimary else CalTextSecondary, CircleShape),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = orientation.displayName,
+                                                style = PulseTheme.typography.label.copy(fontWeight = FontWeight.Bold),
+                                                color = CalTextPrimary,
+                                            )
+                                            Text(
+                                                text = orientation.plainDescription,
+                                                style = PulseTheme.typography.contentPrimary.copy(fontSize = 12.sp),
+                                                color = CalTextSecondary,
+                                            )
+                                        }
+                                    }
                                 }
-                            }
-                            if (state.selectedEntry?.profile == null) {
-                                Text(
-                                    text = state.selectedEntry?.limitationNotes
-                                        ?: "Use Manual Mode to log sets and reps for this exercise.",
-                                    style = PulseTheme.typography.contentPrimary.copy(fontSize = 13.sp),
-                                    color = CalWarning,
-                                )
                             }
                         }
                     }
@@ -280,255 +304,60 @@ fun CalibrationWorkflowContent(
                             text = err,
                             style = PulseTheme.typography.contentPrimary.copy(fontSize = 13.sp),
                             color = CalError,
-                            modifier = Modifier.testTag("cal_readiness_error"),
+                            modifier = Modifier.testTag("text_cal_readiness_error"),
                         )
                     }
 
-                    if (state.selectedEntry?.profile != null) {
-                        Button(
-                            onClick = onProceedFromReadiness,
-                            colors = ButtonDefaults.buttonColors(containerColor = CalPrimary),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("button_cal_next_placement"),
-                        ) {
-                            Text("Next: Mount Sensor", fontWeight = FontWeight.SemiBold)
-                        }
-                    } else {
-                        Button(
-                            onClick = onContinueManualWorkout,
-                            colors = ButtonDefaults.buttonColors(containerColor = CalPrimary),
-                            modifier = Modifier.fillMaxWidth().height(50.dp),
-                        ) {
-                            Text("Use Manual Workout Mode", fontWeight = FontWeight.SemiBold)
-                        }
+                    Button(
+                        onClick = onProceedToHoldStill,
+                        enabled = sensorReady && profile != null,
+                        colors = ButtonDefaults.buttonColors(containerColor = CalPrimary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("button_cal_proceed_hold_still"),
+                    ) {
+                        Text("I've Attached It — Next", fontWeight = FontWeight.Bold)
                     }
                 }
 
-                CalibrationWorkflowStage.MOUNT_SENSOR -> {
-                    val instr = state.selectedEntry?.placementInstruction
-                    SectionCard(title = "Strap Your Sensor") {
+                CalibrationWorkflowStage.HOLD_STILL -> {
+                    SectionCard(title = "2. Hold Still") {
                         Text(
-                            text = "Follow these steps for ${state.selectedEntry?.exerciseName ?: "your exercise"}.",
-                            style = PulseTheme.typography.contentPrimary.copy(fontSize = 13.sp),
-                            color = CalTextSecondary,
+                            text = state.holdStillStatusText,
+                            style = PulseTheme.typography.contentPrimary,
+                            color = CalTextPrimary,
                         )
-                        if (instr != null) {
-                            InfoBlock(label = "Where to Strap", value = instr.bodySegment)
-                            InfoBlock(label = "Position", value = instr.mountingOrientationDesc)
-                            InfoBlock(label = "Starting Posture", value = instr.startingPosture)
-                            InfoBlock(label = "Tip", value = instr.sideRequirement)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(
-                                onClick = onBackStage,
-                                modifier = Modifier.weight(1f).height(48.dp),
-                            ) {
-                                Text("Back")
-                            }
-                            Button(
-                                onClick = onProceedToOrientation,
-                                colors = ButtonDefaults.buttonColors(containerColor = CalPrimary),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("button_cal_next_orientation"),
-                            ) {
-                                Text("Next")
-                            }
-                        }
-                    }
-                }
-
-                CalibrationWorkflowStage.CHOOSE_ORIENTATION -> {
-                    SectionCard(title = "How Is the Sensor Facing?") {
-                        Text(
-                            text = "Pick the option that matches how the sensor sits on your strap so reps count in the right direction.",
-                            style = PulseTheme.typography.contentPrimary.copy(fontSize = 13.sp),
-                            color = CalTextSecondary,
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MountingOrientation.entries.forEach { orient ->
-                                val selected = orient == state.selectedMountingOrientation
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (selected) Color(0xFFFFEFEA) else Color(0xFFF8F7F6))
-                                        .border(
-                                            BorderStroke(1.dp, if (selected) CalPrimary else CalBorder),
-                                            RoundedCornerShape(12.dp),
-                                        )
-                                        .clickable { onSelectOrientation(orient) }
-                                        .padding(12.dp)
-                                        .testTag("cal_orient_${orient.name}"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(18.dp)
-                                            .clip(CircleShape)
-                                            .border(2.dp, if (selected) CalPrimary else Color(0xFF9CA3AF), CircleShape)
-                                            .padding(4.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        if (selected) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .clip(CircleShape)
-                                                    .background(CalPrimary),
-                                            )
-                                        }
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = orient.shortLabel,
-                                            style = PulseTheme.typography.label.copy(
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            ),
-                                            color = CalTextPrimary,
-                                        )
-                                        Text(
-                                            text = orient.plainDescription,
-                                            style = PulseTheme.typography.contentPrimary.copy(fontSize = 12.sp),
-                                            color = CalTextSecondary,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(
-                                onClick = onBackStage,
-                                modifier = Modifier.weight(1f).height(48.dp),
-                            ) {
-                                Text("Back")
-                            }
-                            Button(
-                                onClick = onProceedToFirmwareCal,
-                                colors = ButtonDefaults.buttonColors(containerColor = CalPrimary),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("button_cal_next_firmware"),
-                            ) {
-                                Text("Next")
-                            }
-                        }
-                    }
-                }
-
-                CalibrationWorkflowStage.FIRMWARE_CALIBRATION -> {
-                    SectionCard(title = "Zero the Sensor") {
-                        Text(
-                            text = "Keep the sensor completely still, then tap Calibrate Sensor.",
-                            style = PulseTheme.typography.contentPrimary.copy(fontSize = 14.sp),
-                            color = CalTextSecondary,
-                        )
-                        val cmdLabel = when (state.commandStatus.state) {
-                            CommandExecutionState.IDLE -> "Ready"
-                            CommandExecutionState.QUEUED -> "Sending..."
-                            CommandExecutionState.GATT_WRITE_COMPLETED -> "Waiting for sensor..."
-                            CommandExecutionState.CONFIRMED -> "Completed"
-                            CommandExecutionState.FAILED,
-                            CommandExecutionState.TIMED_OUT -> "Failed — Please retry"
-                        }
-                        val calLabel = when (state.firmwareCalibrationPhase) {
-                            CalibrationPhase.CALIBRATED -> "Calibrated"
-                            CalibrationPhase.CALIBRATING -> "Calibrating..."
-                            CalibrationPhase.MOTION_REJECTED -> "Moved too much — Hold still"
-                            CalibrationPhase.FAILED,
-                            CalibrationPhase.TIMED_OUT -> "Failed — Retry"
-                            CalibrationPhase.UNCALIBRATED,
-                            CalibrationPhase.UNKNOWN -> "Not calibrated yet"
-                        }
-                        val calColor = when (state.firmwareCalibrationPhase) {
-                            CalibrationPhase.CALIBRATED -> CalSuccess
-                            CalibrationPhase.FAILED -> CalError
-                            else -> CalTextPrimary
-                        }
-                        StatusRow("Command", cmdLabel)
-                        StatusRow("Sensor Status", calLabel, valueColor = calColor, valueTag = "cal_firmware_phase")
-
-                        state.firmwareCalError?.let { err ->
-                            Text(
-                                text = err,
-                                style = PulseTheme.typography.contentPrimary.copy(fontSize = 13.sp),
-                                color = CalError,
-                                modifier = Modifier.testTag("cal_firmware_error"),
-                            )
-                        }
-                        Button(
-                            onClick = onTriggerFirmwareCal,
-                            colors = ButtonDefaults.buttonColors(containerColor = CalPrimary),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("button_cal_send_ble_cal"),
-                        ) {
-                            Text(
-                                if (state.firmwareCalibrationPhase == CalibrationPhase.CALIBRATED) {
-                                    "Calibrate Again"
-                                } else {
-                                    "Calibrate Sensor"
-                                },
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(
-                                onClick = onBackStage,
-                                modifier = Modifier.weight(1f).height(48.dp),
-                            ) {
-                                Text("Back")
-                            }
-                            Button(
-                                onClick = onProceedToBaseline,
-                                enabled = state.firmwareCalibrationPhase == CalibrationPhase.CALIBRATED,
-                                colors = ButtonDefaults.buttonColors(containerColor = CalPrimary),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("button_cal_next_baseline"),
-                            ) {
-                                Text("Next")
-                            }
-                        }
-                    }
-                }
-
-                CalibrationWorkflowStage.BASELINE_CAPTURE -> {
-                    SectionCard(title = "Hold Still in Starting Position") {
-                        Text(
-                            text = "Hold your starting posture still while we record your baseline position. This takes about 1 second.",
-                            style = PulseTheme.typography.contentPrimary.copy(fontSize = 14.sp),
-                            color = CalTextSecondary,
-                        )
-                        StatusRow(
-                            "Progress",
-                            "${state.capturedSamples} / ${state.targetSamples}",
-                            valueTag = "cal_baseline_progress",
-                        )
+                        val progress = (state.capturedSamples.toFloat() / state.targetSamples.coerceAtLeast(1)).coerceIn(0f, 1f)
                         LinearProgressIndicator(
-                            progress = {
-                                if (state.targetSamples > 0) {
-                                    (state.capturedSamples.toFloat() / state.targetSamples).coerceIn(0f, 1f)
-                                } else 0f
-                            },
+                            progress = { progress },
                             modifier = Modifier.fillMaxWidth(),
-                            color = CalPrimary,
+                            color = if (state.holdStillError != null) CalError else CalPrimary,
                             trackColor = Color(0xFFEDE8E3),
                         )
-                        if (state.isCapturingBaseline) {
+                        StatusRow(
+                            label = "Progress",
+                            value = "${state.capturedSamples} / ${state.targetSamples}",
+                        )
+                        state.holdStillError?.let { err ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = CalError.copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, CalError.copy(alpha = 0.3f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = err,
+                                    style = PulseTheme.typography.contentPrimary.copy(fontSize = 13.sp),
+                                    color = CalError,
+                                    modifier = Modifier.padding(12.dp).testTag("text_cal_hold_still_error"),
+                                )
+                            }
+                        }
+                        if (state.isCalibratingHoldStill) {
                             OutlinedButton(
-                                onClick = onCancelBaselineCapture,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("button_cal_cancel_capture"),
+                                onClick = onCancelCalibration,
+                                modifier = Modifier.fillMaxWidth().testTag("button_cal_cancel"),
                             ) {
                                 Text("Cancel")
                             }
@@ -536,76 +365,97 @@ fun CalibrationWorkflowContent(
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                 OutlinedButton(
                                     onClick = onBackStage,
-                                    modifier = Modifier.weight(1f).height(48.dp),
+                                    modifier = Modifier.weight(1f).testTag("button_cal_back"),
                                 ) {
                                     Text("Back")
                                 }
                                 Button(
-                                    onClick = onStartBaselineCapture,
+                                    onClick = onRetryHoldStill,
                                     colors = ButtonDefaults.buttonColors(containerColor = CalPrimary),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("button_cal_start_capture"),
+                                    modifier = Modifier.weight(1f).testTag("button_cal_retry_hold_still"),
                                 ) {
-                                    Text("Record Posture")
+                                    Text("Try Again", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
                     }
                 }
 
-                CalibrationWorkflowStage.CALIBRATION_SUMMARY -> {
-                    val report = state.qualityReport
-                    SectionCard(title = if (state.isReadyForMeasurement) "Ready for Auto-Tracking" else "Calibration Incomplete") {
-                        StatusRow(
-                            "Status",
-                            if (state.isReadyForMeasurement) "Ready" else "Needs Retry",
-                            valueColor = if (state.isReadyForMeasurement) CalSuccess else CalError,
-                            valueTag = "cal_result_status",
-                        )
-                        StatusRow("Exercise", state.selectedEntry?.exerciseName ?: "—")
-                        StatusRow("Placement", state.selectedEntry?.placementInstruction?.placement?.displayName ?: "—")
-                        StatusRow("Orientation", state.selectedMountingOrientation.shortLabel)
-                        if (report != null && !state.isReadyForMeasurement) {
-                            report.issues.forEach { issue ->
+                CalibrationWorkflowStage.MOTION_CHECK -> {
+                    SectionCard(title = "3. Motion Check") {
+                        val badgeColor = when {
+                            state.motionCheckPassed -> CalSuccess
+                            state.motionCheckFailureReason != null -> CalError
+                            else -> CalPrimary
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = badgeColor.copy(alpha = 0.1f),
+                            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.3f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = "• $issue",
+                                    text = when {
+                                        state.motionCheckPassed -> "Tracking Verified"
+                                        state.motionCheckFailureReason != null -> "Motion Check Incomplete"
+                                        else -> "Practice 1 Controlled Rep"
+                                    },
+                                    style = PulseTheme.typography.cardTitle.copy(fontWeight = FontWeight.Bold),
+                                    color = badgeColor,
+                                    modifier = Modifier.testTag("text_cal_motion_status"),
+                                )
+                                Text(
+                                    text = state.motionCheckFailureReason ?: state.motionCheckProgressText,
                                     style = PulseTheme.typography.contentPrimary.copy(fontSize = 13.sp),
-                                    color = CalError,
+                                    color = CalTextPrimary,
                                 )
                             }
-                            Text(
-                                text = report.recommendedAction,
-                                style = PulseTheme.typography.contentPrimary.copy(fontSize = 13.sp),
-                                color = CalTextSecondary,
+                        }
+
+                        StatusRow(
+                            label = "Peak Excursion",
+                            value = String.format("%.1f %s", state.motionCheckPeakExcursion, state.motionCheckUnit),
+                            valueColor = if (state.motionCheckPassed) CalSuccess else CalTextPrimary,
+                        )
+                        if (state.motionCheckInvertedDetected) {
+                            StatusRow(
+                                label = "Direction Check",
+                                value = "Reversed movement detected",
+                                valueColor = CalWarning,
                             )
                         }
 
-                        if (state.isReadyForMeasurement) {
+                        if (state.motionCheckPassed) {
                             Button(
                                 onClick = onStartWorkoutClick,
-                                colors = ButtonDefaults.buttonColors(containerColor = CalPrimary),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                                    .testTag("button_cal_start_workout"),
+                                colors = ButtonDefaults.buttonColors(containerColor = CalSuccess),
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("button_cal_start_workout"),
                             ) {
-                                Text("Start Workout", fontWeight = FontWeight.SemiBold)
+                                Text("Start Workout", fontWeight = FontWeight.Bold)
                             }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedButton(
                                 onClick = onRetryFromPlacement,
-                                modifier = Modifier.weight(1f).height(48.dp).testTag("button_cal_retry"),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Recalibrate")
+                                Text("Adjust Setup")
                             }
-                            OutlinedButton(
-                                onClick = onBackClick,
-                                modifier = Modifier.weight(1f).height(48.dp),
-                            ) {
-                                Text("Back to Device")
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = onRetryFromPlacement,
+                                    modifier = Modifier.weight(1f).testTag("button_cal_adjust_orientation"),
+                                ) {
+                                    Text("Adjust Orientation")
+                                }
+                                Button(
+                                    onClick = onRetryMotionCheck,
+                                    enabled = !state.isCheckingMotion,
+                                    colors = ButtonDefaults.buttonColors(containerColor = CalPrimary),
+                                    modifier = Modifier.weight(1f).testTag("button_cal_retry_motion_check"),
+                                ) {
+                                    Text(if (state.isCheckingMotion) "Listening..." else "Retry Check", fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
@@ -614,9 +464,11 @@ fun CalibrationWorkflowContent(
 
             OutlinedButton(
                 onClick = onContinueManualWorkout,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = CalTextPrimary),
+                border = BorderStroke(1.dp, CalBorder),
                 modifier = Modifier.fillMaxWidth().height(48.dp).testTag("button_cal_manual_fallback"),
             ) {
-                Text("Use Manual Mode Instead")
+                Text("Use Manual Mode Instead", fontWeight = FontWeight.SemiBold)
             }
             Spacer(modifier = Modifier.height(12.dp))
         }

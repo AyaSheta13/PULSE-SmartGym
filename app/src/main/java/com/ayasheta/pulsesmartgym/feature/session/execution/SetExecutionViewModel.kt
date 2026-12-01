@@ -461,9 +461,9 @@ class SetExecutionViewModel(
                                         physicalReadiness.reason
                                     effectiveDeviceAssisted &&
                                         effectivePhase == SetExecutionPhase.InProgress &&
-                                        liveChart.points.size >= 25 &&
+                                        liveChart.statusLabel.contains("reversed", ignoreCase = true) &&
                                         (controls.full + controls.partial) == 0 ->
-                                        "Live motion detected. Complete full range of motion or check sensor orientation if reps stay at 0."
+                                        "Movement direction looks reversed for this setup. Check sensor orientation or recalibrate."
                                     else -> null
                                 }
 
@@ -1307,6 +1307,35 @@ class SetExecutionViewModel(
                 }
             }
         }
+    }
+
+    /**
+     * Explicit result handler when returning to an active set from the guided calibration workflow.
+     */
+    fun onReturnedFromCalibration() {
+        val ownerId = activeOwnerId ?: return
+        val sourceExId = latestSession?.exercises?.firstOrNull { it.id == exerciseId }?.sourceExerciseId ?: return
+        refreshPhysicalReadiness(ownerId, sourceExId)
+    }
+
+    /**
+     * Explicit manual fallback when the user chooses Manual Mode from guided calibration
+     * while originating from an active set.
+     */
+    fun switchToManualFromSetup() {
+        startupRevision.incrementAndGet()
+        startJob?.cancel()
+        isStartingPhysicalFlow.value = false
+        cancelOwnedCoordinatorWindow()
+        isFallbackManualFlow.value = true
+        savedStateHandle[fallbackKey] = true
+        trackingPausedReasonFlow.value = null
+        errorMessageFlow.value = null
+        if (phaseFlow.value == SetExecutionPhase.TrackingPaused || phaseFlow.value == SetExecutionPhase.ConnectionLost) {
+            phaseFlow.value = SetExecutionPhase.InProgress
+            savedStateHandle[phaseKey] = SetExecutionPhase.InProgress.name
+        }
+        persistDraft()
     }
 
     /**

@@ -13,7 +13,10 @@ data object DeviceDiscovery : NavKey
 data object HardwareDiagnostics : NavKey
 
 @Serializable
-data class CalibrationWorkflow(val initialExerciseId: String? = null) : NavKey
+data class CalibrationWorkflow(
+    val initialExerciseId: String? = null,
+    val returnToActiveSet: Boolean = false,
+) : NavKey
 
 @Serializable
 data object EditProfile : NavKey

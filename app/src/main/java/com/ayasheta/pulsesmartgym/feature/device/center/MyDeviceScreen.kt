@@ -301,6 +301,8 @@ fun MyDeviceScreenContent(
                     if (!link.isSimulated) {
                         val diag = uiState.diagnostics
                         val status = uiState.deviceStatus
+                        val isSensorHealthy = status != null && diag.initialStatusValidated && status.imuOk && !status.calMotionErr
+                        val isStreamActive = diag.streamState == ImuStreamState.STREAMING && diag.latestImuSample != null
                         val imuHealthLabel = when {
                             status == null || !diag.initialStatusValidated -> "Checking sensor..."
                             status.imuOk && !status.calMotionErr -> "Healthy"
@@ -326,26 +328,32 @@ fun MyDeviceScreenContent(
                         }
                         val streamColor = when {
                             diag.streamState == ImuStreamState.FAULT -> Color(0xFFDC2626)
-                            diag.streamState == ImuStreamState.STREAMING && diag.latestImuSample != null -> Color(0xFF0A8F63)
+                            isStreamActive -> Color(0xFF0A8F63)
                             else -> Color(0xFFD97706)
                         }
                         StatusRow("Data Stream", streamLabel, valueColor = streamColor)
 
                         StatusRow(
-                            "Calibration",
-                            if (link.isCalibrated) "Calibrated" else "Calibration needed",
-                            valueColor = if (link.isCalibrated) Color(0xFF0A8F63) else Color(0xFFD97706),
+                            "Sensor Zeroing",
+                            if (link.isCalibrated) "Calibrated" else "Done during exercise setup",
+                            valueColor = if (link.isCalibrated) Color(0xFF0A8F63) else Color(0xFF6B7280),
+                        )
+                        StatusRow(
+                            "Auto-Tracking",
+                            when {
+                                isSensorHealthy && isStreamActive && link.isCalibrated -> "Ready"
+                                isSensorHealthy && isStreamActive -> "Setup in Workout"
+                                else -> "Checking Sensor..."
+                            },
+                            valueColor = if (isSensorHealthy && isStreamActive) Color(0xFF0A8F63) else Color(0xFFD97706),
+                        )
+                    } else {
+                        StatusRow(
+                            "Auto-Tracking",
+                            "Demo Auto-Tracking Ready",
+                            valueColor = Color(0xFF0A8F63),
                         )
                     }
-                    StatusRow(
-                        "Auto-Tracking",
-                        when {
-                            link.isSimulated -> "Demo Auto-Tracking Ready"
-                            link.capabilities.automaticRepEvents -> "Ready"
-                            else -> "Calibration Needed"
-                        },
-                        valueColor = if (link.isSimulated || link.capabilities.automaticRepEvents) Color(0xFF0A8F63) else Color(0xFFD97706),
-                    )
                 }
 
                 if (!link.isSimulated) {
@@ -384,8 +392,12 @@ fun MyDeviceScreenContent(
                     }
                 }
 
+                val diagReady = uiState.deviceStatus?.imuOk == true &&
+                    uiState.diagnostics.initialStatusValidated &&
+                    uiState.diagnostics.streamState == ImuStreamState.STREAMING &&
+                    uiState.diagnostics.latestImuSample != null
                 PulsePrimaryButton(
-                    caption = if (link.isSimulated || link.capabilities.automaticRepEvents) {
+                    caption = if (link.isSimulated || diagReady) {
                         "Start Workout with Auto-Tracking"
                     } else {
                         "Start Workout"

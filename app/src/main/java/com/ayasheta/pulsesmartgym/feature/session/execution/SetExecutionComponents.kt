@@ -634,7 +634,11 @@ internal fun LivePerformanceWaveformCard(
                             style = PulseTheme.typography.label.copy(fontSize = 9.sp, color = WorkoutPalette.TextMuted),
                         )
                         BasicText(
-                            text = if (isLiveTimeSeries) "°" else signalKind!!.unit,
+                            text = if (isLiveTimeSeries) {
+                                if (liveMotionChartState.unitLabel == "deg") "°" else liveMotionChartState.unitLabel
+                            } else {
+                                signalKind!!.unit
+                            },
                             style = PulseTheme.typography.label.copy(fontSize = 9.sp, color = WorkoutPalette.TextMuted),
                         )
                     } else {

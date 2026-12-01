@@ -3,6 +3,8 @@ package com.ayasheta.pulsesmartgym.navigation
 import android.app.Activity
 import android.bluetooth.BluetoothAdapter
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -76,8 +78,6 @@ import com.ayasheta.pulsesmartgym.feature.auth.signup.SignUpScreen
 import com.ayasheta.pulsesmartgym.feature.auth.signup.SignUpViewModel
 import com.ayasheta.pulsesmartgym.feature.home.HomeScreen
 import com.ayasheta.pulsesmartgym.feature.home.HomeViewModel
-import com.ayasheta.pulsesmartgym.feature.navigationdemo.NavigationDemoAction
-import com.ayasheta.pulsesmartgym.feature.navigationdemo.NavigationPlaceholderScreen
 import com.ayasheta.pulsesmartgym.feature.onboarding.OnboardingScreen
 import com.ayasheta.pulsesmartgym.feature.onboarding.OnboardingViewModel
 import com.ayasheta.pulsesmartgym.feature.profile.ProfileScreen
@@ -588,6 +588,7 @@ fun rememberPulseEntryProvider(
 
     // --- Workout Execution & Summaries (P7) ---
     var pendingSessionError by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeCalibrationOutcome by rememberSaveable { mutableStateOf<String?>(null) }
 
     entry<WorkoutSession> { key ->
         DemoEnvironmentGate(
@@ -716,11 +717,24 @@ fun rememberPulseEntryProvider(
                     calibrationRepository = dataContainer.calibrationRepository,
                 )
             }
+            androidx.compose.runtime.LaunchedEffect(activeCalibrationOutcome) {
+                val res = activeCalibrationOutcome ?: return@LaunchedEffect
+                activeCalibrationOutcome = null
+                when (res) {
+                    "success" -> viewModel.onReturnedFromCalibration()
+                    "manual" -> viewModel.switchToManualFromSetup()
+                }
+            }
             com.ayasheta.pulsesmartgym.feature.session.execution.SetExecutionScreen(
                 viewModel = viewModel,
                 onBackClick = { navigator.navigateBack() },
                 onOpenCalibrationClick = { sourceExerciseId ->
-                    navigator.navigate(CalibrationWorkflow(initialExerciseId = sourceExerciseId))
+                    navigator.navigate(
+                        CalibrationWorkflow(
+                            initialExerciseId = sourceExerciseId,
+                            returnToActiveSet = true,
+                        ),
+                    )
                 },
                 onSetFinished = { sessionId, _, nextTarget, restErrorMessage ->
                     if (restErrorMessage != null) {
@@ -997,11 +1011,19 @@ fun rememberPulseEntryProvider(
             viewModel = calVm,
             onBackClick = { navigator.navigateBack() },
             onContinueManualWorkout = {
+                if (key.returnToActiveSet) {
+                    activeCalibrationOutcome = "manual"
+                }
                 navigator.navigateBack()
             },
             onStartWorkoutClick = {
+                if (key.returnToActiveSet) {
+                    activeCalibrationOutcome = "success"
+                }
                 navigator.navigateBack()
-                navigator.selectTab(PulseTab.WORKOUTS)
+                if (!key.returnToActiveSet) {
+                    navigator.selectTab(PulseTab.WORKOUTS)
+                }
             },
         )
     }
@@ -1065,7 +1087,15 @@ fun rememberPulseEntryProvider(
                 navigator.selectTab(PulseTab.WORKOUTS)
             },
             onRequestPermissionsClick = {
-                permissionLauncher.launch(BluetoothPermissionPolicy.runtimePermissionsForApi().toTypedArray())
+                if (deviceUiState.bluetoothReadiness == com.ayasheta.pulsesmartgym.feature.device.permissions.BluetoothReadinessState.PERMISSION_PERMANENTLY_DENIED) {
+                    val intent = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.packageName, null),
+                    )
+                    context.startActivity(intent)
+                } else {
+                    permissionLauncher.launch(BluetoothPermissionPolicy.runtimePermissionsForApi().toTypedArray())
+                }
             },
             onEnableBluetoothClick = {
                 enableBtLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
