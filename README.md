@@ -15,7 +15,7 @@
 
 **PULSE** is a modular Android smart-gym application designed to bridge traditional strength-training logging with ESP32-based 6-axis IMU (`PULSE-IMU-01`) telemetry. Athletes can plan workouts, execute sets manually or with Bluetooth Low Energy (BLE) sensor telemetry, track repetition quality (full vs. partial for angular/compound exercises), excursion/drive metrics, tempo, and peak acceleration, and analyze training progress over time.
 
-> **Hardware Validation Notice (PULSE V2 Production UX & Multi-Strategy Motion Engine):** All Android application features, Room v7 persistence with measurement provenance, `PBKDF2WithHmacSHA256` local auth, analytics, `PULSE-IMU-01` BLE GATT transport, 100 Hz `0x81`/`0x89` packet decoding, V2 multi-strategy motion engine (`ANGULAR_QUATERNION`, `COMPOUND_PRESS_PULL`, `LINEAR_CYCLE` covering 17 auto-tracked exercises + 1 manual-only), 3-step guided calibration (`Attach Sensor` → `Hold Still` → `Motion Check`), and workout-first UX are implemented and software-verified. **Physical ESP32 motion-trial validation remains pending hardware-team execution** (`docs/V2_REAL_DATA_EVALUATION.md` & `docs/HARDWARE_TEAM_HANDOFF.md`).
+> **Hardware Validation Notice (PULSE V2.1 Motion Engine & Production Acceptance):** All Android application features, Room v8 persistence with measurement & motion-strategy provenance, `PBKDF2WithHmacSHA256` local auth, analytics, `PULSE-IMU-01` BLE GATT transport, 100 Hz `0x81`/`0x89` packet decoding, V2.1 hardened multi-strategy motion engine (`ANGULAR_QUATERNION`, `COMPOUND_PRESS_PULL`, `LINEAR_CYCLE` covering 17 auto-tracked exercises + 1 manual-only), 3-step guided calibration (`Attach Sensor` → `Hold Still` → `Motion Check` with post-check runtime placement commit), and workout-first UX are implemented and software-verified. **Physical ESP32 motion-trial validation remains pending hardware-team execution** (`docs/V2_REAL_DATA_EVALUATION.md` & `docs/HARDWARE_TEAM_HANDOFF.md`).
 
 ---
 
@@ -60,7 +60,7 @@ See [docs/HARDWARE_INTEGRATION_CONTRACT.md](docs/HARDWARE_INTEGRATION_CONTRACT.m
 
 - **Language & UI**: Kotlin `2.2.10`, Jetpack Compose (BOM `2025.09.00`), Material 3, custom `core:designsystem` tokens & components
 - **Navigation**: AndroidX Navigation 3 (`1.2.2`) with Kotlinx Serialization (`1.9.0`)
-- **Persistence**: Room (`2.8.5`, schema v7 with `MIGRATION_1_2`..`MIGRATION_6_7` and measurement provenance), Jetpack DataStore Preferences (`1.3.0`)
+- **Persistence**: Room (`2.8.5`, schema v8 with `MIGRATION_1_2`..`MIGRATION_7_8` and measurement/motion-strategy provenance), Jetpack DataStore Preferences (`1.3.0`)
 - **Concurrency**: Kotlin Coroutines & Flow (`1.10.2`)
 - **Connectivity**: Android BLE (`BluetoothLeScanner`, `BluetoothGatt`, `BluetoothGattCallback`)
 - **Compatibility & Release**: `minSdk = 24`, `targetSdk = 36`, `compileSdk = 37`, `desugar_jdk_libs:2.1.5`, R8 minification & resource shrinking
@@ -75,7 +75,7 @@ See [docs/HARDWARE_INTEGRATION_CONTRACT.md](docs/HARDWARE_INTEGRATION_CONTRACT.m
 flowchart TB
     UI["app (Compose Screens, ViewModels, Navigation 3)"]
     DS["core:designsystem (Theme, Tokens, Reusable Components)"]
-    DATA["core:data (Room DB v5, DataStore, Repositories, BLE Transport & Decoder)"]
+    DATA["core:data (Room DB v8, DataStore, Repositories, BLE Transport & Decoder)"]
     MODEL["core:model (Domain Models, Analytics, Tracking Catalog, Contracts)"]
     HW["ESP32 + IMU & Distance Sensors (Pending Physical Integration)"]
 
