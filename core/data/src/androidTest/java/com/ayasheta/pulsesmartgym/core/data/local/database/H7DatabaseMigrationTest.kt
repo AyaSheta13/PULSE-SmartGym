@@ -62,7 +62,7 @@ class H7DatabaseMigrationTest {
 
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.databaseBuilder(context, PulseDatabase::class.java, testDbName)
-            .addMigrations(PulseDatabase.MIGRATION_6_7)
+            .addMigrations(PulseDatabase.MIGRATION_6_7, PulseDatabase.MIGRATION_7_8)
             .allowMainThreadQueries()
             .build()
 

@@ -400,9 +400,11 @@ class H5CoordinatorAndCalibrationRegressionTest {
             record = curlCal,
         )
 
-        // Same placement (FOREARM) in same connection -> Preacher Curl & Tricep Pushdown reuse calibration!
+        // Same placement, motion family & starting posture (FOREARM Bicep Curl -> DB Preacher Curl) -> reuses calibration!
         assertTrue(coordinator.resolveReadiness("owner-1", "ex_db_preacher_curl") is PhysicalReadinessResult.Ready)
-        assertTrue(coordinator.resolveReadiness("owner-1", "ex_tricep_pushdown") is PhysicalReadinessResult.Ready)
+
+        // Different starting posture/direction on same placement (Tricep Pushdown) -> requires fresh setup!
+        assertTrue(coordinator.resolveReadiness("owner-1", "ex_tricep_pushdown") is PhysicalReadinessResult.CalibrationRequired)
 
         // Incompatible placement (THIGH) -> still requires calibration!
         assertTrue(coordinator.resolveReadiness("owner-1", "ex_back_squat") is PhysicalReadinessResult.CalibrationRequired)

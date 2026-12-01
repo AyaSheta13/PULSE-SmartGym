@@ -61,6 +61,7 @@ class PreP11SplashAndOnboardingTest {
     @After
     fun tearDown() {
         viewModelStore.clear()
+        testDispatcher.scheduler.runCurrent()
         Dispatchers.resetMain()
     }
 
