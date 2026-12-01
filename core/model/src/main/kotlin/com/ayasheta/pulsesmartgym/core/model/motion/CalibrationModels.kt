@@ -32,12 +32,9 @@ data class StationaryBaselineResult(
 )
 
 enum class CalibrationWorkflowStage(val label: String) {
-    CHOOSE_EXERCISE("Choose Exercise"),
-    MOUNT_SENSOR("Mount Sensor"),
-    CHOOSE_ORIENTATION("Choose Orientation"),
-    FIRMWARE_CALIBRATION("Calibrate Sensor"),
-    BASELINE_CAPTURE("Baseline Capture"),
-    CALIBRATION_SUMMARY("Summary"),
+    ATTACH_SENSOR("Attach Sensor"),
+    HOLD_STILL("Hold Still"),
+    MOTION_CHECK("Motion Check"),
 }
 
 data class ScopedCalibrationRecord(

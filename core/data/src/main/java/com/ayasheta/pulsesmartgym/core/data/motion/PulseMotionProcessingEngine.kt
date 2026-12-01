@@ -11,6 +11,8 @@ import com.ayasheta.pulsesmartgym.core.model.motion.MotionEngineSnapshot
 import com.ayasheta.pulsesmartgym.core.model.motion.MotionProcessingConfig
 import com.ayasheta.pulsesmartgym.core.model.motion.MotionProcessingEngine
 import com.ayasheta.pulsesmartgym.core.model.motion.MotionSample
+import com.ayasheta.pulsesmartgym.core.model.motion.MotionTrackingStrategyType
+import com.ayasheta.pulsesmartgym.core.model.motion.RepFsmPhase
 import com.ayasheta.pulsesmartgym.core.model.motion.RepetitionMeasurement
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -50,6 +52,11 @@ class PulseMotionProcessingEngine(
         directionUp = initialConfig.exerciseProfile.directionUp,
     )
     private var fsm = StreamingRepetitionFsm(profile = initialConfig.exerciseProfile)
+    private var quaternionFilter = QuaternionOrientationFilter()
+    private var angularTracker = AngularQuaternionTracker(profile = initialConfig.exerciseProfile)
+    private var linearTracker = LinearCycleTracker(profile = initialConfig.exerciseProfile)
+    private var compoundTracker = CompoundPressPullTracker(profile = initialConfig.exerciseProfile)
+    private var lastStrategyStep: StrategyStepResult? = null
 
     private var isWindowActive = false
     private var windowId: String = ""
@@ -94,6 +101,10 @@ class PulseMotionProcessingEngine(
             directionUp = config.exerciseProfile.directionUp,
         )
         fsm = StreamingRepetitionFsm(profile = config.exerciseProfile)
+        quaternionFilter = QuaternionOrientationFilter()
+        angularTracker = AngularQuaternionTracker(profile = config.exerciseProfile)
+        linearTracker = LinearCycleTracker(profile = config.exerciseProfile)
+        compoundTracker = CompoundPressPullTracker(profile = config.exerciseProfile)
         reset("Engine reconfigured")
     }
 
@@ -109,7 +120,7 @@ class PulseMotionProcessingEngine(
 
     override fun stopWindow() {
         isWindowActive = false
-        fsm.invalidateActiveAttempt()
+        invalidateActiveStrategyAttempt()
         measurementEligibility = MeasurementEligibility.WINDOW_INACTIVE
         publishSnapshot()
     }
@@ -120,6 +131,8 @@ class PulseMotionProcessingEngine(
         activityDetector.reset()
         peakDetector.reset()
         fsm.reset()
+        resetQuaternionAndTrackers(clearCounters = true)
+        lastStrategyStep = null
         lastTimestampUs = null
         processedSamples = 0L
         rejectedSamples = 0L
@@ -134,7 +147,7 @@ class PulseMotionProcessingEngine(
 
     override fun handleDiscontinuity(event: ImuDiscontinuityEvent): List<MeasurementEngineEvent> {
         val events = mutableListOf<MeasurementEngineEvent>()
-        val hadAttempt = fsm.invalidateActiveAttempt()
+        val hadAttempt = invalidateActiveStrategyAttempt()
         if (hadAttempt) {
             events.add(MeasurementEngineEvent.AttemptRejected(reason = "Discontinuity: ${event.reason}", romDeg = null))
         }
@@ -171,13 +184,13 @@ class PulseMotionProcessingEngine(
         }
         if (streamEpoch != 0L && sample.streamEpoch != streamEpoch) {
             streamEpoch = sample.streamEpoch
-            if (fsm.invalidateActiveAttempt()) {
+            if (invalidateActiveStrategyAttempt()) {
                 events.add(MeasurementEngineEvent.AttemptRejected("Stream epoch changed", null))
             }
             resetSignalPipelineOnGap("Stream epoch changed to ${sample.streamEpoch}")
             events.add(MeasurementEngineEvent.EngineReset("Stream epoch changed"))
         } else if (sample.discontinuityBefore) {
-            if (fsm.invalidateActiveAttempt()) {
+            if (invalidateActiveStrategyAttempt()) {
                 events.add(MeasurementEngineEvent.AttemptRejected("Sample discontinuityBefore", null))
             }
             resetSignalPipelineOnGap("Sample discontinuityBefore")
@@ -228,14 +241,14 @@ class PulseMotionProcessingEngine(
                 rejectedSamples++
                 measurementEligibility = MeasurementEligibility.INVALID_TIMESTAMP
                 lastRejectionReason = "Non-monotonic timestamp deltaUs=$deltaUs"
-                if (fsm.invalidateActiveAttempt()) {
+                if (invalidateActiveStrategyAttempt()) {
                     events.add(MeasurementEngineEvent.AttemptRejected("Invalid timestamp", null))
                 }
                 publishSnapshot()
                 return events
             }
             if (deltaUs > config.maxSampleGapUs) {
-                if (fsm.invalidateActiveAttempt()) {
+                if (invalidateActiveStrategyAttempt()) {
                     events.add(MeasurementEngineEvent.AttemptRejected("Unsafe sampling gap (${deltaUs}us)", null))
                 }
                 resetSignalPipelineOnGap("Sampling gap ${deltaUs}us > ${config.maxSampleGapUs}us")
@@ -284,27 +297,9 @@ class PulseMotionProcessingEngine(
         val axF = out6[0]; val ayF = out6[1]; val azF = out6[2]
         val gxF = out6[3]; val gyF = out6[4]; val gzF = out6[5]
 
-        // 8. Adaptive Complementary Fusion
-        fusion.step(axF, ayF, azF, gxF, gyF, gzF, dtSec)
-
-        // 9. Activity Detection
+        // 8. Activity Detection
         val isActive = activityDetector.step(axF, ayF, azF, gxF, gyF, gzF)
-
-        val relRoll = if (config.coordinateTransform.applyReferenceZeroing) {
-            AdaptiveComplementaryFilter.wrapAngle180(fusion.rollDeg - config.coordinateTransform.referenceRollDeg)
-        } else {
-            fusion.rollDeg
-        }
-        val relPitch = if (config.coordinateTransform.applyReferenceZeroing) {
-            AdaptiveComplementaryFilter.wrapAngle180(fusion.pitchDeg - config.coordinateTransform.referencePitchDeg)
-        } else {
-            fusion.pitchDeg
-        }
-
-        val selectedSignal = when (config.exerciseProfile.signalType) {
-            MotionAxisSignal.PITCH_DEG -> relPitch
-            MotionAxisSignal.ROLL_DEG -> relRoll
-        }
+        val strategy = config.exerciseProfile.strategyType
 
         val quality = if (warmupRemaining > 0) {
             warmupRemaining--
@@ -313,83 +308,198 @@ class PulseMotionProcessingEngine(
             MeasurementQuality.VALID
         }
 
-        val motionSample = MotionSample(
-            timestampUs = sample.unwrappedTimestampUs,
-            axFilt = axF,
-            ayFilt = ayF,
-            azFilt = azF,
-            gxFilt = gxF,
-            gyFilt = gyF,
-            gzFilt = gzF,
-            rollDeg = fusion.rollDeg,
-            pitchDeg = fusion.pitchDeg,
-            adaptiveAlpha = fusion.adaptiveAlpha,
-            accelConfidence = fusion.accelConfidence,
-            isActive = isActive,
-            selectedSignal = selectedSignal,
-            quality = quality,
-        )
-        latestSample = motionSample
-        processedSamples++
-        measurementEligibility = resolveBaseEligibility()
-        lastRejectionReason = null
-
-        if (quality == MeasurementQuality.VALID &&
-            config.exerciseProfile.isRepetitivelyTrackable &&
-            !config.exerciseProfile.isIsometric
-        ) {
-            val timestampSec = sample.unwrappedTimestampUs / 1_000_000.0
-            peakDetector.step(selectedSignal, timestampSec, isActive)?.let { peak ->
-                events.add(
-                    MeasurementEngineEvent.PeakDetected(
-                        peakIndex = peak.peakIndex,
-                        peakTimeSec = peak.peakTimeSec,
-                        peakValue = peak.peakValue,
-                    ),
-                )
+        if (strategy == MotionTrackingStrategyType.V1_H3_REFERENCE) {
+            // Exact H3 C++ parity path
+            fusion.step(axF, ayF, azF, gxF, gyF, gzF, dtSec)
+            val relRoll = if (config.coordinateTransform.applyReferenceZeroing) {
+                AdaptiveComplementaryFilter.wrapAngle180(fusion.rollDeg - config.coordinateTransform.referenceRollDeg)
+            } else {
+                fusion.rollDeg
+            }
+            val relPitch = if (config.coordinateTransform.applyReferenceZeroing) {
+                AdaptiveComplementaryFilter.wrapAngle180(fusion.pitchDeg - config.coordinateTransform.referencePitchDeg)
+            } else {
+                fusion.pitchDeg
+            }
+            val selectedSignal = when (config.exerciseProfile.signalType) {
+                MotionAxisSignal.PITCH_DEG -> relPitch
+                MotionAxisSignal.ROLL_DEG -> relRoll
             }
 
-            val gyroMag = sqrt(gxF * gxF + gyF * gyF + gzF * gzF)
-            val accMag = sqrt(axF * axF + ayF * ayF + azF * azF)
-            val dynAccel = abs(accMag - GRAVITY_MPS2)
-
-            val stepOut = fsm.step(
-                timestampSec = timestampSec,
-                signal = selectedSignal,
-                gyroMagDps = gyroMag,
-                dynAccelMps2 = dynAccel,
+            val motionSample = MotionSample(
+                timestampUs = sample.unwrappedTimestampUs,
+                axFilt = axF,
+                ayFilt = ayF,
+                azFilt = azF,
+                gxFilt = gxF,
+                gyFilt = gyF,
+                gzFilt = gzF,
+                rollDeg = fusion.rollDeg,
+                pitchDeg = fusion.pitchDeg,
+                adaptiveAlpha = fusion.adaptiveAlpha,
+                accelConfidence = fusion.accelConfidence,
                 isActive = isActive,
+                selectedSignal = selectedSignal,
+                quality = quality,
             )
-            if (stepOut.rejectedIncomplete) {
-                events.add(
-                    MeasurementEngineEvent.AttemptRejected(
-                        reason = stepOut.rejectionReason ?: "Incomplete or invalid attempt",
+            latestSample = motionSample
+            processedSamples++
+            measurementEligibility = resolveBaseEligibility()
+            lastRejectionReason = null
+
+            if (quality == MeasurementQuality.VALID &&
+                config.exerciseProfile.isRepetitivelyTrackable &&
+                !config.exerciseProfile.isIsometric
+            ) {
+                val timestampSec = sample.unwrappedTimestampUs / 1_000_000.0
+                peakDetector.step(selectedSignal, timestampSec, isActive)?.let { peak ->
+                    events.add(
+                        MeasurementEngineEvent.PeakDetected(
+                            peakIndex = peak.peakIndex,
+                            peakTimeSec = peak.peakTimeSec,
+                            peakValue = peak.peakValue,
+                        ),
+                    )
+                }
+
+                val gyroMag = sqrt(gxF * gxF + gyF * gyF + gzF * gzF)
+                val accMag = sqrt(axF * axF + ayF * ayF + azF * azF)
+                val dynAccel = abs(accMag - GRAVITY_MPS2)
+
+                val stepOut = fsm.step(
+                    timestampSec = timestampSec,
+                    signal = selectedSignal,
+                    gyroMagDps = gyroMag,
+                    dynAccelMps2 = dynAccel,
+                    isActive = isActive,
+                )
+                if (stepOut.rejectedIncomplete) {
+                    lastRejectionReason = stepOut.rejectionReason
+                    events.add(
+                        MeasurementEngineEvent.AttemptRejected(
+                            reason = stepOut.rejectionReason ?: "Incomplete or invalid attempt",
+                            romDeg = stepOut.romDeg.toDouble(),
+                        ),
+                    )
+                }
+                if (stepOut.completed) {
+                    val measurement = RepetitionMeasurement(
+                        repNumber = stepOut.repNumber,
+                        classification = stepOut.classification,
                         romDeg = stepOut.romDeg.toDouble(),
-                    ),
-                )
+                        totalDurationMs = (stepOut.totalDurationSec * 1000.0).roundToLong(),
+                        concentricDurationMs = (stepOut.concentricSec * 1000.0).roundToLong(),
+                        eccentricDurationMs = (stepOut.eccentricSec * 1000.0).roundToLong(),
+                        peakGyroDps = stepOut.peakGyroDps.toDouble(),
+                        peakDynamicAccelMps2 = stepOut.peakDynamicAccelMps2?.toDouble(),
+                        formScore = stepOut.formScore,
+                        origin = sample.origin,
+                        windowId = windowId,
+                        profileId = config.exerciseProfile.profileId,
+                        profileVersion = config.exerciseProfile.profileVersion,
+                        calibrationRevision = calibration.calibrationRevision,
+                        timestampUs = sample.unwrappedTimestampUs,
+                        connectionGeneration = connectionGeneration,
+                        streamEpoch = streamEpoch,
+                        strategyType = MotionTrackingStrategyType.V1_H3_REFERENCE,
+                        algorithmVersion = config.exerciseProfile.algorithmVersion,
+                        metricDefinition = config.exerciseProfile.metricDefinition,
+                    )
+                    latestRep = measurement
+                    events.add(MeasurementEngineEvent.RepCompleted(measurement))
+                }
             }
-            if (stepOut.completed) {
-                val measurement = RepetitionMeasurement(
-                    repNumber = stepOut.repNumber,
-                    classification = stepOut.classification,
-                    romDeg = stepOut.romDeg.toDouble(),
-                    totalDurationMs = (stepOut.totalDurationSec * 1000.0).roundToLong(),
-                    concentricDurationMs = (stepOut.concentricSec * 1000.0).roundToLong(),
-                    eccentricDurationMs = (stepOut.eccentricSec * 1000.0).roundToLong(),
-                    peakGyroDps = stepOut.peakGyroDps.toDouble(),
-                    peakDynamicAccelMps2 = stepOut.peakDynamicAccelMps2?.toDouble(),
-                    formScore = stepOut.formScore,
-                    origin = sample.origin,
-                    windowId = windowId,
-                    profileId = config.exerciseProfile.profileId,
-                    profileVersion = config.exerciseProfile.profileVersion,
-                    calibrationRevision = calibration.calibrationRevision,
-                    timestampUs = sample.unwrappedTimestampUs,
-                    connectionGeneration = connectionGeneration,
-                    streamEpoch = streamEpoch,
-                )
-                latestRep = measurement
-                events.add(MeasurementEngineEvent.RepCompleted(measurement))
+        } else {
+            // V2 Quaternion & Multi-Strategy Path
+            val quatOut = quaternionFilter.step(dtSec, axF, ayF, azF, gxF, gyF, gzF)
+            val gyroMag = sqrt(gxF * gxF + gyF * gyF + gzF * gzF)
+
+            var stepResult: StrategyStepResult? = null
+            if (quality == MeasurementQuality.VALID &&
+                config.exerciseProfile.isRepetitivelyTrackable &&
+                !config.exerciseProfile.isIsometric
+            ) {
+                stepResult = when (strategy) {
+                    MotionTrackingStrategyType.ANGULAR_QUATERNION -> angularTracker.step(
+                        timestampUs = sample.unwrappedTimestampUs,
+                        dtSec = dtSec,
+                        quatOut = quatOut,
+                        gyroMagDps = gyroMag,
+                        isActive = isActive,
+                        origin = sample.origin,
+                        windowId = windowId,
+                        calibrationRevision = calibration.calibrationRevision,
+                        connectionGeneration = connectionGeneration,
+                        streamEpoch = streamEpoch,
+                    )
+                    MotionTrackingStrategyType.LINEAR_CYCLE -> linearTracker.step(
+                        timestampUs = sample.unwrappedTimestampUs,
+                        dtSec = dtSec,
+                        quatOut = quatOut,
+                        gyroMagDps = gyroMag,
+                        origin = sample.origin,
+                        windowId = windowId,
+                        calibrationRevision = calibration.calibrationRevision,
+                        connectionGeneration = connectionGeneration,
+                        streamEpoch = streamEpoch,
+                    )
+                    MotionTrackingStrategyType.COMPOUND_PRESS_PULL -> compoundTracker.step(
+                        timestampUs = sample.unwrappedTimestampUs,
+                        dtSec = dtSec,
+                        quatOut = quatOut,
+                        gyroMagDps = gyroMag,
+                        isActive = isActive,
+                        origin = sample.origin,
+                        windowId = windowId,
+                        calibrationRevision = calibration.calibrationRevision,
+                        connectionGeneration = connectionGeneration,
+                        streamEpoch = streamEpoch,
+                    )
+                    MotionTrackingStrategyType.V1_H3_REFERENCE -> null
+                }
+                lastStrategyStep = stepResult
+
+                if (stepResult?.rejectedReason != null) {
+                    lastRejectionReason = stepResult.rejectedReason
+                    events.add(
+                        MeasurementEngineEvent.AttemptRejected(
+                            reason = stepResult.rejectedReason,
+                            romDeg = stepResult.rejectedRomDeg,
+                        ),
+                    )
+                }
+                stepResult?.completedRep?.let { rep ->
+                    latestRep = rep
+                    events.add(MeasurementEngineEvent.RepCompleted(rep))
+                }
+            }
+
+            val selectedSignal = stepResult?.selectedSignal ?: when (strategy) {
+                MotionTrackingStrategyType.LINEAR_CYCLE -> quatOut.linearAccelNormMps2
+                else -> quatOut.geodesicAngleDeg
+            }
+
+            val motionSample = MotionSample(
+                timestampUs = sample.unwrappedTimestampUs,
+                axFilt = axF,
+                ayFilt = ayF,
+                azFilt = azF,
+                gxFilt = gxF,
+                gyFilt = gyF,
+                gzFilt = gzF,
+                rollDeg = quatOut.signedAxisAngleDeg(1f, 0f, 0f),
+                pitchDeg = quatOut.signedAxisAngleDeg(0f, 1f, 0f),
+                adaptiveAlpha = 1f - quatOut.accelConfidence,
+                accelConfidence = quatOut.accelConfidence,
+                isActive = isActive,
+                selectedSignal = selectedSignal,
+                quality = quality,
+            )
+            latestSample = motionSample
+            processedSamples++
+            measurementEligibility = resolveBaseEligibility()
+            if (stepResult?.rejectedReason == null) {
+                lastRejectionReason = null
             }
         }
 
@@ -405,7 +515,7 @@ class PulseMotionProcessingEngine(
         rejectedSamples++
         measurementEligibility = eligibility
         lastRejectionReason = reason
-        if (fsm.invalidateActiveAttempt()) {
+        if (invalidateActiveStrategyAttempt()) {
             events.add(MeasurementEngineEvent.AttemptRejected(reason = reason, romDeg = null))
         }
         resetSignalPipelineOnGap(reason)
@@ -421,11 +531,36 @@ class PulseMotionProcessingEngine(
         return MeasurementEligibility.ELIGIBLE
     }
 
+    private fun invalidateActiveStrategyAttempt(): Boolean {
+        lastStrategyStep = null
+        return when (config.exerciseProfile.strategyType) {
+            MotionTrackingStrategyType.V1_H3_REFERENCE -> fsm.invalidateActiveAttempt()
+            MotionTrackingStrategyType.ANGULAR_QUATERNION -> angularTracker.invalidateActiveAttempt()
+            MotionTrackingStrategyType.LINEAR_CYCLE -> linearTracker.invalidateActiveAttempt()
+            MotionTrackingStrategyType.COMPOUND_PRESS_PULL -> compoundTracker.invalidateActiveAttempt()
+        }
+    }
+
+    private fun resetQuaternionAndTrackers(clearCounters: Boolean) {
+        quaternionFilter.reset()
+        if (config.coordinateTransform.applyReferenceZeroing) {
+            quaternionFilter.initializeFromRollPitchDeg(
+                rollDeg = config.coordinateTransform.referenceRollDeg,
+                pitchDeg = config.coordinateTransform.referencePitchDeg,
+                captureAsReference = true,
+            )
+        }
+        angularTracker.reset(clearCounters)
+        linearTracker.reset(clearCounters)
+        compoundTracker.reset(clearCounters)
+    }
+
     private fun resetSignalPipelineOnGap(reason: String) {
         lpf.reset()
         fusion.reset()
         activityDetector.reset()
         peakDetector.reset()
+        resetQuaternionAndTrackers(clearCounters = false)
         lastTimestampUs = null
         warmupRemaining = config.warmupSamples
         discontinuityResets++
@@ -433,6 +568,47 @@ class PulseMotionProcessingEngine(
     }
 
     private fun publishSnapshot() {
+        val strategy = config.exerciseProfile.strategyType
+        val completedReps: Int
+        val fullReps: Int
+        val partialReps: Int
+        val incompleteAttempts: Int
+        val phase: RepFsmPhase
+        val invertedDetected: Boolean
+        when (strategy) {
+            MotionTrackingStrategyType.V1_H3_REFERENCE -> {
+                completedReps = fsm.repCount
+                fullReps = fsm.fullCount
+                partialReps = fsm.partialCount
+                incompleteAttempts = fsm.incompleteCount
+                phase = fsm.phase
+                invertedDetected = false
+            }
+            MotionTrackingStrategyType.ANGULAR_QUATERNION -> {
+                completedReps = angularTracker.completedReps
+                fullReps = angularTracker.fullReps
+                partialReps = angularTracker.partialReps
+                incompleteAttempts = angularTracker.incompleteAttempts
+                phase = lastStrategyStep?.fsmPhase ?: RepFsmPhase.START
+                invertedDetected = angularTracker.invertedMotionDetected
+            }
+            MotionTrackingStrategyType.LINEAR_CYCLE -> {
+                completedReps = linearTracker.completedReps
+                fullReps = linearTracker.fullReps
+                partialReps = linearTracker.partialReps
+                incompleteAttempts = linearTracker.incompleteAttempts
+                phase = lastStrategyStep?.fsmPhase ?: RepFsmPhase.START
+                invertedDetected = false
+            }
+            MotionTrackingStrategyType.COMPOUND_PRESS_PULL -> {
+                completedReps = compoundTracker.completedReps
+                fullReps = compoundTracker.fullReps
+                partialReps = compoundTracker.partialReps
+                incompleteAttempts = compoundTracker.incompleteAttempts
+                phase = lastStrategyStep?.fsmPhase ?: RepFsmPhase.START
+                invertedDetected = compoundTracker.invertedMotionDetected
+            }
+        }
         _snapshot.value = MotionEngineSnapshot(
             isWindowActive = isWindowActive,
             windowId = windowId,
@@ -442,13 +618,13 @@ class PulseMotionProcessingEngine(
             profileVersion = config.exerciseProfile.profileVersion,
             configRevision = config.configRevision,
             calibrationRevision = calibration.calibrationRevision,
-            fsmPhase = fsm.phase,
+            fsmPhase = phase,
             measurementEligibility = measurementEligibility,
             lastRejectionReason = lastRejectionReason,
-            completedReps = fsm.repCount,
-            fullReps = fsm.fullCount,
-            partialReps = fsm.partialCount,
-            incompleteAttempts = fsm.incompleteCount,
+            completedReps = completedReps,
+            fullReps = fullReps,
+            partialReps = partialReps,
+            incompleteAttempts = incompleteAttempts,
             onlinePeaks = peakDetector.count,
             processedSamples = processedSamples,
             rejectedSamples = rejectedSamples,
@@ -456,6 +632,11 @@ class PulseMotionProcessingEngine(
             latestSample = latestSample,
             latestRep = latestRep,
             lastResetReason = lastResetReason,
+            invertedMotionDetected = invertedDetected,
+            currentCycleMaxDeg = lastStrategyStep?.currentCycleMaxDeg ?: 0f,
+            strategyType = strategy,
+            signalLabel = config.exerciseProfile.signalLabel,
+            signalUnitLabel = config.exerciseProfile.signalUnitLabel,
         )
     }
 

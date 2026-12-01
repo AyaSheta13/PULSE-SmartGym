@@ -95,6 +95,22 @@ object PhysicalImuExerciseCatalog {
         sideRequirement = "Wear on your primary working arm.",
     )
 
+    private val shankPlacement = PlacementInstruction(
+        placement = SensorPlacement.SHANK,
+        bodySegment = "Front or outer lower leg (shin), just above the ankle",
+        mountingOrientationDesc = "Strap snugly on the shin with the sensor facing outward.",
+        startingPosture = "Sit on the leg extension machine with knees bent at 90 degrees.",
+        sideRequirement = "Wear on your primary working leg and keep the strap snug.",
+    )
+
+    private val forearmLinearPlacement = PlacementInstruction(
+        placement = SensorPlacement.FOREARM,
+        bodySegment = "Lower forearm, just above the wrist",
+        mountingOrientationDesc = "Strap snugly on the outer forearm with the sensor facing outward.",
+        startingPosture = "Grip the handle in your starting position before pulling.",
+        sideRequirement = "Wear on your primary working arm. Tracks rep count, tempo, and drive acceleration.",
+    )
+
     private fun autoEntry(
         exerciseId: String,
         exerciseName: String,
@@ -114,9 +130,9 @@ object PhysicalImuExerciseCatalog {
         capabilityState = capabilityState,
         placementInstruction = placementInstruction,
         supportsRepCounting = true,
-        supportsFullPartial = true,
-        supportsAngularRom = true,
-        supportsLinearRom = false,
+        supportsFullPartial = profile.supportsFullPartial,
+        supportsAngularRom = profile.supportsAngularRom,
+        supportsLinearRom = profile.supportsLinearRom,
         supportsTempo = true,
         supportsPeakAcceleration = true,
         calibrationRequired = true,
@@ -285,48 +301,63 @@ object PhysicalImuExerciseCatalog {
             physicalValidationStatus = "Beta candidate — pending physical trials",
             limitationNotes = "Measures upper-arm pull excursion.",
         ),
-        manualEntry(
+        autoEntry(
             exerciseId = "ex_cable_row",
             exerciseName = "Cable Row",
-            motionFamily = ExerciseMotionFamily.ROW_PULL,
-            reason = "Seated cable row kinematics require multi-segment or cable-travel sensing.",
-            limitationNotes = "Use Manual Mode to log sets and reps.",
+            profile = ExerciseMotionProfile.CABLE_ROW_LINEAR_CANDIDATE,
+            placementInstruction = forearmLinearPlacement,
+            referenceEvidence = "Linear cycle strategy (world-frame acceleration + ZUPT)",
+            softwareVerification = "Linear cycle strategy verified in motion engine",
+            physicalValidationStatus = "Beta candidate — pending physical trials",
+            limitationNotes = "Counts reps, tempo, and drive acceleration; does not report cable distance (cm) or degree ROM.",
         ),
-        manualEntry(
+        autoEntry(
             exerciseId = "ex_lat_pulldown",
             exerciseName = "Lat Pulldown",
-            motionFamily = ExerciseMotionFamily.ROW_PULL,
-            reason = "Overhead cable pulldown requires dual-sensor or cable-travel sensing.",
-            limitationNotes = "Use Manual Mode to log sets and reps.",
+            profile = ExerciseMotionProfile.LAT_PULLDOWN_LINEAR_CANDIDATE,
+            placementInstruction = forearmLinearPlacement,
+            referenceEvidence = "Linear cycle strategy (world-frame acceleration + ZUPT)",
+            softwareVerification = "Linear cycle strategy verified in motion engine",
+            physicalValidationStatus = "Beta candidate — pending physical trials",
+            limitationNotes = "Counts reps, tempo, and drive acceleration; does not report bar travel distance (cm) or degree ROM.",
         ),
 
-        // 7. Manual / Specialized Isolation Exercises
-        manualEntry(
+        // 7. Specialized Isolation Exercises
+        autoEntry(
             exerciseId = "ex_tricep_pushdown",
             exerciseName = "Cable Tricep Pushdown",
-            motionFamily = ExerciseMotionFamily.ISOLATION_AND_CALF,
-            reason = "Cable pushdown elbow kinematics differ from free-weight overhead extension.",
-            limitationNotes = "Use Manual Mode to log sets and reps.",
+            profile = ExerciseMotionProfile.TRICEP_PUSHDOWN_FOREARM_CANDIDATE,
+            placementInstruction = forearmCurlPlacement,
+            referenceEvidence = "Elbow extension quaternion strategy (forearm downward rotation)",
+            softwareVerification = "Angular quaternion strategy verified in motion engine",
+            physicalValidationStatus = "Beta candidate — pending physical trials",
+            limitationNotes = "Measures forearm downward extension excursion.",
         ),
-        manualEntry(
+        autoEntry(
             exerciseId = "ex_cable_fly",
             exerciseName = "Cable Fly",
-            motionFamily = ExerciseMotionFamily.ISOLATION_AND_CALF,
-            reason = "Horizontal cable fly motion spans multiple planes.",
-            limitationNotes = "Use Manual Mode to log sets and reps.",
+            profile = ExerciseMotionProfile.CABLE_FLY_ARM_CANDIDATE,
+            placementInstruction = upperArmPressPlacement,
+            referenceEvidence = "Compound horizontal adduction strategy (upper arm)",
+            softwareVerification = "Compound press/pull strategy verified in motion engine",
+            physicalValidationStatus = "Beta candidate — pending physical trials",
+            limitationNotes = "Measures upper-arm adduction excursion and tempo.",
         ),
-        manualEntry(
+        autoEntry(
             exerciseId = "ex_leg_extension",
             exerciseName = "Leg Extension",
-            motionFamily = ExerciseMotionFamily.ISOLATION_AND_CALF,
-            reason = "Seated thigh pad keeps thigh stationary; requires shin sensor.",
-            limitationNotes = "Use Manual Mode to log sets and reps.",
+            profile = ExerciseMotionProfile.LEG_EXTENSION_SHANK_CANDIDATE,
+            placementInstruction = shankPlacement,
+            referenceEvidence = "Lower-leg (shin) angular quaternion strategy",
+            softwareVerification = "Shank angular strategy verified in motion engine",
+            physicalValidationStatus = "Beta candidate — pending physical trials",
+            limitationNotes = "Measures shin extension excursion; wear sensor on lower leg, not thigh.",
         ),
         manualEntry(
             exerciseId = "ex_calf_raise",
             exerciseName = "Standing Calf Raises",
             motionFamily = ExerciseMotionFamily.ISOLATION_AND_CALF,
-            reason = "Ankle plantarflexion excursion is too small for upper-limb/thigh IMU.",
+            reason = "Ankle plantarflexion excursion is too small and ambiguous for single-pod automatic rep classification.",
             limitationNotes = "Use Manual Mode to log sets and reps.",
         ),
     ).associateBy { it.exerciseId }

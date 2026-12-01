@@ -9,6 +9,7 @@ import com.ayasheta.pulsesmartgym.core.model.device.DeviceRepository
 import com.ayasheta.pulsesmartgym.core.model.device.ImuStreamState
 import com.ayasheta.pulsesmartgym.core.model.device.MeasurementOrigin
 import com.ayasheta.pulsesmartgym.core.model.device.PulseImuCommand
+import com.ayasheta.pulsesmartgym.core.model.motion.ExerciseMotionFamily
 import com.ayasheta.pulsesmartgym.core.model.motion.ExerciseMotionProfile
 import com.ayasheta.pulsesmartgym.core.model.motion.MotionCalibrationState
 import com.ayasheta.pulsesmartgym.core.model.motion.MotionEngineSnapshot
@@ -162,6 +163,8 @@ class PhysicalMeasurementCoordinator(
         val streamEpoch: Long,
         val firmwareUptimeMs: Long,
         val calibrationRevision: Long,
+        val motionFamily: ExerciseMotionFamily? = null,
+        val record: ScopedCalibrationRecord? = null,
     )
 
     private data class RegisteredConsumer(
@@ -273,7 +276,7 @@ class PhysicalMeasurementCoordinator(
                 profileVersion = m.profileVersion,
                 calibrationRevision = m.calibrationRevision,
                 recordedAtEpochMs = timeProviderMs(),
-                metricDefinition = METRIC_DEFINITION_PITCH_DEG_DYNAMIC_ACCEL_RESIDUAL,
+                metricDefinition = m.metricDefinition,
             )
             _diagnosticRepEvents.tryEmit(repEvent)
 
@@ -324,6 +327,8 @@ class PhysicalMeasurementCoordinator(
         profileVersion: Int,
         placement: SensorPlacement,
         calibrationRevision: Long,
+        motionFamily: ExerciseMotionFamily? = null,
+        record: ScopedCalibrationRecord? = null,
     ) {
         val link = deviceRepository.linkState.value
         val status = deviceRepository.deviceStatus.value
@@ -339,6 +344,8 @@ class PhysicalMeasurementCoordinator(
             streamEpoch = latestSample?.streamEpoch ?: 0L,
             firmwareUptimeMs = status?.uptimeMs ?: 0L,
             calibrationRevision = calibrationRevision,
+            motionFamily = motionFamily,
+            record = record,
         )
     }
 
@@ -408,11 +415,36 @@ class PhysicalMeasurementCoordinator(
         }
 
         val fwSig = "PULSE_IMU_V1|whoAmI=${status.whoAmI}"
-        val record = calibrationRepository.getCalibration(ownerId, deviceId, entry.exerciseId)
-            ?: return PhysicalReadinessResult.CalibrationRequired(
+        val confirmed = confirmedMountingContext
+        val confirmedMatchesConnection = confirmed != null &&
+            confirmed.ownerId == ownerId &&
+            confirmed.deviceId == deviceId &&
+            confirmed.placement == profile.placement &&
+            confirmed.connectionGeneration == link.connectionGeneration &&
+            confirmed.streamEpoch == latestSample.streamEpoch &&
+            status.uptimeMs >= confirmed.firmwareUptimeMs
+
+        var record = calibrationRepository.getCalibration(ownerId, deviceId, entry.exerciseId)
+        if (record == null &&
+            confirmedMatchesConnection &&
+            confirmed?.record != null &&
+            confirmed.record.firmwareSignature == fwSig &&
+            areMotionFamiliesCompatibleForPlacementReuse(confirmed.motionFamily, profile.motionFamily)
+        ) {
+            // Reuse compatible same-placement calibration within the active connection
+            record = confirmed.record.copy(
+                exerciseId = entry.exerciseId,
+                profileId = profile.profileId,
+                profileVersion = profile.profileVersion,
+            )
+        }
+
+        if (record == null) {
+            return PhysicalReadinessResult.CalibrationRequired(
                 entry = entry,
                 reason = "Placement & baseline calibration required for ${entry.exerciseName} (${profile.placement.displayName}).",
             )
+        }
 
         if (record.firmwareSignature != fwSig ||
             record.profileId != profile.profileId ||
@@ -437,18 +469,14 @@ class PhysicalMeasurementCoordinator(
         }
 
         if (requireRuntimePlacementConfirmation) {
-            val confirmed = confirmedMountingContext
-            val mountingValid = confirmed != null &&
-                confirmed.ownerId == ownerId &&
-                confirmed.deviceId == deviceId &&
-                confirmed.profileId == profile.profileId &&
+            val sameProfileConfirmed = confirmedMatchesConnection &&
+                confirmed!!.profileId == profile.profileId &&
                 confirmed.profileVersion == profile.profileVersion &&
-                confirmed.placement == profile.placement &&
-                confirmed.connectionGeneration == link.connectionGeneration &&
-                confirmed.streamEpoch == latestSample.streamEpoch &&
-                confirmed.calibrationRevision == record.calibrationRevision &&
-                status.uptimeMs >= confirmed.firmwareUptimeMs
-            if (!mountingValid) {
+                confirmed.calibrationRevision == record.calibrationRevision
+            val reusablePlacementConfirmed = confirmedMatchesConnection &&
+                areMotionFamiliesCompatibleForPlacementReuse(confirmed!!.motionFamily, profile.motionFamily) &&
+                confirmed.calibrationRevision == record.calibrationRevision
+            if (!sameProfileConfirmed && !reusablePlacementConfirmed) {
                 return PhysicalReadinessResult.CalibrationRequired(
                     entry = entry,
                     reason = "Placement confirmation or recalibration required for ${entry.exerciseName} (${profile.placement.displayName}) in this connection.",
@@ -457,6 +485,20 @@ class PhysicalMeasurementCoordinator(
         }
 
         return PhysicalReadinessResult.Ready(entry, profile, record)
+    }
+
+    private fun areMotionFamiliesCompatibleForPlacementReuse(
+        confirmedFamily: ExerciseMotionFamily?,
+        targetFamily: ExerciseMotionFamily,
+    ): Boolean {
+        if (confirmedFamily == null || confirmedFamily == targetFamily) return true
+        val upperBodyGroups = setOf(
+            ExerciseMotionFamily.ELBOW_FLEXION,
+            ExerciseMotionFamily.SHOULDER_RAISE,
+            ExerciseMotionFamily.PRESS,
+            ExerciseMotionFamily.ROW_PULL,
+        )
+        return confirmedFamily in upperBodyGroups && targetFamily in upperBodyGroups
     }
 
     /**
@@ -770,11 +812,8 @@ class PhysicalMeasurementCoordinator(
     }
 
     private fun startChartSampler(windowId: String, profile: ExerciseMotionProfile) {
-        val signalLabel = if (profile.placement.wireKey == "thigh") {
-            "Thigh Pitch (°)"
-        } else {
-            "Forearm Pitch (°)"
-        }
+        val signalLabel = profile.signalLabel
+        val unitLabel = profile.signalUnitLabel
         val buffer = ArrayDeque<LiveMotionChartPoint>(MAX_LIVE_CHART_POINTS)
         var firstTsUs: Long? = null
         var lastTsUs: Long? = null
@@ -784,7 +823,7 @@ class PhysicalMeasurementCoordinator(
             windowId = windowId,
             isPhysicalLiveActive = true,
             signalLabel = signalLabel,
-            unitLabel = "deg",
+            unitLabel = unitLabel,
             points = emptyList(),
             statusLabel = "Live IMU (${profile.placement.displayName})",
         )
@@ -816,13 +855,18 @@ class PhysicalMeasurementCoordinator(
                             isGapBreak = gapBreak,
                         ),
                     )
+                    val dynamicStatus = when {
+                        snap.invertedMotionDetected -> "Check orientation — reversed motion"
+                        snap.lastRejectionReason != null && snap.completedReps == 0 -> snap.lastRejectionReason!!
+                        else -> "Live IMU (${profile.placement.displayName})"
+                    }
                     _liveChartState.value = LiveMotionChartState(
                         windowId = windowId,
                         isPhysicalLiveActive = true,
                         signalLabel = signalLabel,
-                        unitLabel = "deg",
+                        unitLabel = unitLabel,
                         points = buffer.toList(),
-                        statusLabel = "Live IMU (${profile.placement.displayName})",
+                        statusLabel = dynamicStatus,
                     )
                 }
             }
