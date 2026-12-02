@@ -706,6 +706,7 @@ class H8_AFinalClosureSetExecutionTest {
         override suspend fun updatePreferredWeightUnit(unit: WeightUnit) {}
         override suspend fun updateDefaultRestSeconds(seconds: Int) {}
         override suspend fun setOnboardingCompleted(completed: Boolean) {}
+        override suspend fun updateRepSoundEnabled(enabled: Boolean) { prefs.value = prefs.value.copy(repSoundEnabled = enabled) }
     }
 
     private class FakeSessionRepo : WorkoutSessionRepository {

@@ -613,6 +613,7 @@ private class FakeP8PreferencesRepository : UserPreferencesRepository {
     override suspend fun updatePreferredWeightUnit(unit: WeightUnit) { prefs.value = prefs.value.copy(preferredWeightUnit = unit) }
     override suspend fun setOnboardingCompleted(completed: Boolean) { prefs.value = prefs.value.copy(onboardingCompleted = completed) }
     override suspend fun updateDefaultRestSeconds(seconds: Int) { prefs.value = prefs.value.copy(defaultRestSeconds = seconds) }
+    override suspend fun updateRepSoundEnabled(enabled: Boolean) { prefs.value = prefs.value.copy(repSoundEnabled = enabled) }
 }
 
 private class FakeP8SessionRepository(

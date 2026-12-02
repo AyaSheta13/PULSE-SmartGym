@@ -322,6 +322,7 @@ private class FakePrefsRepo : UserPreferencesRepository {
     override suspend fun updatePreferredWeightUnit(unit: WeightUnit) { prefs.value = prefs.value.copy(preferredWeightUnit = unit) }
     override suspend fun setOnboardingCompleted(completed: Boolean) {}
     override suspend fun updateDefaultRestSeconds(seconds: Int) {}
+    override suspend fun updateRepSoundEnabled(enabled: Boolean) { prefs.value = prefs.value.copy(repSoundEnabled = enabled) }
 }
 
 private class FakeWorkoutSessionRepo : WorkoutSessionRepository {

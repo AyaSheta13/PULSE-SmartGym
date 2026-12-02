@@ -750,6 +750,7 @@ private class FakeP10PrefsRepo : UserPreferencesRepository {
     override suspend fun updatePreferredWeightUnit(unit: com.ayasheta.pulsesmartgym.core.model.common.WeightUnit) {}
     override suspend fun setOnboardingCompleted(completed: Boolean) {}
     override suspend fun updateDefaultRestSeconds(seconds: Int) {}
+    override suspend fun updateRepSoundEnabled(enabled: Boolean) { flow.value = flow.value.copy(repSoundEnabled = enabled) }
 }
 
 private class FakeP10SessionRepo(initial: WorkoutSession) : WorkoutSessionRepository {

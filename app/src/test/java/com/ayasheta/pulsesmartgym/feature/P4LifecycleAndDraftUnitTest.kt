@@ -34,6 +34,7 @@ class P4LifecycleAndDraftUnitTest {
             override suspend fun updatePreferredWeightUnit(unit: WeightUnit) {}
             override suspend fun setOnboardingCompleted(completed: Boolean) {}
             override suspend fun updateDefaultRestSeconds(seconds: Int) {}
+            override suspend fun updateRepSoundEnabled(enabled: Boolean) { flow.value = flow.value.copy(repSoundEnabled = enabled) }
         }
 
         val vm1 = OnboardingViewModel(handle, fakePrefs)

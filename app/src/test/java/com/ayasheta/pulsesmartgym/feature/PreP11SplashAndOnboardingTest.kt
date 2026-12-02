@@ -109,6 +109,7 @@ class PreP11SplashAndOnboardingTest {
                 flow.value = flow.value.copy(onboardingCompleted = completed)
             }
             override suspend fun updateDefaultRestSeconds(seconds: Int) {}
+            override suspend fun updateRepSoundEnabled(enabled: Boolean) { flow.value = flow.value.copy(repSoundEnabled = enabled) }
         }
 
         val vm = track(OnboardingViewModel(SavedStateHandle(), prefs))
@@ -157,6 +158,7 @@ class PreP11SplashAndOnboardingTest {
         override suspend fun updatePreferredWeightUnit(unit: WeightUnit) {}
         override suspend fun setOnboardingCompleted(completed: Boolean) {}
         override suspend fun updateDefaultRestSeconds(seconds: Int) {}
+        override suspend fun updateRepSoundEnabled(enabled: Boolean) { flow.value = flow.value.copy(repSoundEnabled = enabled) }
     }
 
     private fun fakeAuth() = object : AuthRepository {
