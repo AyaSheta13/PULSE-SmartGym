@@ -161,7 +161,11 @@ class P11RawBlePipelineUiTest {
         composeRule.onNodeWithText("Connected").assertIsDisplayed()
         composeRule.onNodeWithText("No measured reps").assertIsDisplayed()
 
-        // Start set
+        // Dismiss setup sheet if open (this test uses legacy BLE telemetry without PhysicalMeasurementCoordinator) and start set
+        if ((viewModel.uiState.value as? com.ayasheta.pulsesmartgym.feature.session.execution.SetExecutionUiState.Active)?.exerciseSetupSheet?.visible == true) {
+            viewModel.dismissExerciseSetupSheet()
+            composeRule.waitForIdle()
+        }
         composeRule.onNodeWithTag("button_set_execution_primary").performClick()
         composeRule.waitForIdle()
 
@@ -204,7 +208,7 @@ class P11RawBlePipelineUiTest {
 
         composeRule.waitUntil(5_000) {
             runCatching {
-                composeRule.onNodeWithText("Rep #3").assertIsDisplayed()
+                composeRule.onNodeWithText("Rep #3", substring = true).performScrollTo().assertIsDisplayed()
                 true
             }.getOrDefault(false)
         }

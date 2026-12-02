@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
@@ -163,6 +164,10 @@ class P12RegressionAndAccessibilityUiTest {
         }
 
         composeRule.waitForIdle()
+        if ((viewModel.uiState.value as? com.ayasheta.pulsesmartgym.feature.session.execution.SetExecutionUiState.Active)?.exerciseSetupSheet?.visible == true) {
+            viewModel.dismissExerciseSetupSheet()
+            composeRule.waitForIdle()
+        }
         composeRule.onNodeWithTag("button_set_execution_primary").performClick()
         composeRule.waitForIdle()
 
@@ -191,7 +196,7 @@ class P12RegressionAndAccessibilityUiTest {
 
         composeRule.waitUntil(5_000) {
             runCatching {
-                composeRule.onNodeWithText("Rep #3").assertIsDisplayed()
+                composeRule.onNodeWithText("Rep #3", substring = true).performScrollTo().assertIsDisplayed()
                 true
             }.getOrDefault(false)
         }

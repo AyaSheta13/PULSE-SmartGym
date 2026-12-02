@@ -166,7 +166,7 @@ class H8_AReactiveConnectionIntegrationUiTest {
                 runCatching {
                     composeRule.onNodeWithText("PULSE-IMU-01 Connected").assertIsDisplayed()
                     composeRule.onNodeWithText("Healthy").assertIsDisplayed()
-                    composeRule.onNodeWithTag("button_open_calibration_workflow").performScrollTo().assertIsDisplayed()
+                    composeRule.onNodeWithTag("button_start_workout_auto_tracking").performScrollTo().assertIsDisplayed()
                     true
                 }.getOrDefault(false)
             }
@@ -492,7 +492,11 @@ class H8_AReactiveConnectionIntegrationUiTest {
                     ),
                 )
             }
-            composeRule.onNodeWithTag("button_set_execution_primary").performClick()
+            if ((setVm.uiState.value as? SetExecutionUiState.Active)?.exerciseSetupSheet?.visible == true) {
+                setVm.skipExerciseSetupAndStartSet()
+            } else {
+                composeRule.onNodeWithTag("button_set_execution_primary").performClick()
+            }
             try {
                 composeRule.waitUntil(5_000) {
                     val active = setVm.uiState.value as? SetExecutionUiState.Active

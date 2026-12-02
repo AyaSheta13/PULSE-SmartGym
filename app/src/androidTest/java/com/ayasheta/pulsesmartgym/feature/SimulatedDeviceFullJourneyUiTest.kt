@@ -88,42 +88,26 @@ class SimulatedDeviceFullJourneyUiTest {
             runCatching { activityRule.onNodeWithTag("my_device_connected_card").assertExists(); true }.getOrDefault(false)
         }
         assertEquals(DeviceProviderType.SIMULATED, genuineContainer.deviceRepository.linkState.value.providerType)
-        activityRule.onNodeWithTag("button_open_calibration_workflow").performScrollTo().assertIsDisplayed()
+        activityRule.onNodeWithTag("button_start_workout_auto_tracking").performScrollTo().assertIsDisplayed()
 
-        // 2. Start Demo Workout -> Open active set -> Calibrate Sensor via 3-step CalibrationWorkflowScreen
+        // 2. Start Demo Workout -> Open active set -> Sensor Setup Bottom Sheet -> Optional Simulated Test Rep -> Start Set 1
         activityRule.onNodeWithTag("button_start_workout_auto_tracking").performScrollTo().performClick()
         activityRule.waitUntil(10_000) {
             runCatching { activityRule.onNodeWithTag("session_progress_card").assertExists(); true }.getOrDefault(false)
         }
         activityRule.onAllNodesWithText("Start").onFirst().performScrollTo().performClick()
         activityRule.waitUntil(5_000) {
-            runCatching { activityRule.onNodeWithTag("button_set_calibrate_imu").assertExists(); true }.getOrDefault(false)
+            runCatching { activityRule.onNodeWithTag("exercise_setup_sheet").assertExists(); true }.getOrDefault(false)
         }
-        activityRule.onNodeWithTag("button_set_calibrate_imu").performClick()
-
-        // Step 1: Attach Sensor -> Hold Still
+        activityRule.onNodeWithTag("button_setup_test_rep").performScrollTo().performClick()
         activityRule.waitUntil(5_000) {
-            runCatching { activityRule.onNodeWithTag("button_cal_proceed_hold_still").assertExists(); true }.getOrDefault(false)
+            runCatching { activityRule.onNodeWithTag("button_sim_test_rep").assertExists(); true }.getOrDefault(false)
         }
-        activityRule.onNodeWithTag("button_cal_proceed_hold_still").performScrollTo().performClick()
-
-        // Step 2 -> Step 3: Hold Still auto-calibrates via SimulatedBleTransport -> Motion Check
+        activityRule.onNodeWithTag("button_sim_test_rep").performScrollTo().performClick()
         activityRule.waitUntil(8_000) {
-            runCatching { activityRule.onNodeWithTag("button_sim_motion_check_rep").assertExists(); true }.getOrDefault(false)
+            runCatching { activityRule.onNodeWithTag("button_setup_start_set").assertExists(); true }.getOrDefault(false)
         }
-        activityRule.onNodeWithTag("button_sim_motion_check_rep").performScrollTo().performClick()
-
-        // Step 3 complete -> Start Workout
-        activityRule.waitUntil(8_000) {
-            runCatching { activityRule.onNodeWithTag("button_cal_start_workout").assertExists(); true }.getOrDefault(false)
-        }
-        activityRule.onNodeWithTag("button_cal_start_workout").performScrollTo().performClick()
-
-        // 3. Back on SetExecutionScreen (now calibrated) -> Start Set -> Real engine reps -> Drop BLE -> Reconnect -> Finish Set
-        activityRule.waitUntil(5_000) {
-            runCatching { activityRule.onNodeWithText("Start Set").assertExists(); true }.getOrDefault(false)
-        }
-        activityRule.onNodeWithTag("button_set_execution_primary").performClick()
+        activityRule.onNodeWithTag("button_setup_start_set").performScrollTo().performClick()
         activityRule.waitUntil(5_000) {
             runCatching { activityRule.onNodeWithText("Finish Set").assertExists(); true }.getOrDefault(false)
         }

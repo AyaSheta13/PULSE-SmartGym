@@ -222,8 +222,12 @@ class H7SquatEndToEndWorkoutUiTest {
                 }.getOrDefault(false)
             }
 
-            // Start set and wait for physical tracking window to become active
-            composeRule.onNodeWithTag("button_set_execution_primary").performClick()
+            // Start set (dismiss setup sheet if open) and wait for physical tracking window to become active
+            if (runCatching { composeRule.onNodeWithTag("button_setup_skip_start").assertExists(); true }.getOrDefault(false)) {
+                composeRule.onNodeWithTag("button_setup_skip_start").performScrollTo().performClick()
+            } else {
+                composeRule.onNodeWithTag("button_set_execution_primary").performClick()
+            }
             composeRule.waitUntil(5_000) {
                 (vm.uiState.value as? com.ayasheta.pulsesmartgym.feature.session.execution.SetExecutionUiState.Active)
                     ?.liveMotionChartState?.isPhysicalLiveActive == true

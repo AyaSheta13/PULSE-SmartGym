@@ -156,8 +156,14 @@ class V2_1CompleteProductIntegrationTest {
                     ),
                 )
 
+                kotlinx.coroutines.withTimeout(3_000) {
+                    deviceRepo.linkState.first { it.phase == com.ayasheta.pulsesmartgym.core.model.device.DeviceConnectionState.CONNECTED }
+                    deviceRepo.diagnostics.first { it.initialStatusValidated }
+                }
+
                 val responderJob = launch {
                     rawTransport.writtenCommands.first { it.isNotEmpty() && it[0] == 0x01.toByte() }
+                    delay(60)
                     rawTransport.emit(
                         BleTransportEvent.NotificationReceived(
                             BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
@@ -165,7 +171,7 @@ class V2_1CompleteProductIntegrationTest {
                             connectionToken = 1L,
                         ),
                     )
-                    delay(40)
+                    delay(80)
                     rawTransport.emit(
                         BleTransportEvent.NotificationReceived(
                             BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
@@ -176,6 +182,9 @@ class V2_1CompleteProductIntegrationTest {
                 }
 
                 deviceRepo.sendCommand(PulseImuCommand.CAL)
+                kotlinx.coroutines.withTimeout(5_000) {
+                    deviceRepo.diagnostics.first { it.calibrationPhase == com.ayasheta.pulsesmartgym.core.model.device.CalibrationPhase.CALIBRATED }
+                }
                 for (warmup in 0 until 2) {
                     val warmupBatch = (0 until 5).map { j ->
                         doubleArrayOf(50_000.0 + (warmup * 5 + j) * 10_000.0, 0.0, 0.0, 9.80665)
@@ -258,7 +267,8 @@ class V2_1CompleteProductIntegrationTest {
                 )
 
                 // Now runtime readiness MUST be Ready!
-                assertTrue(coordinator.resolveReadiness(ownerId, "ex_cable_row") is PhysicalReadinessResult.Ready)
+                val readinessAfterConfirm = coordinator.resolveReadiness(ownerId, "ex_cable_row")
+                assertTrue("Expected Ready after confirm, got $readinessAfterConfirm (diag=${deviceRepo.diagnostics.value})", readinessAfterConfirm is PhysicalReadinessResult.Ready)
             }
 
             val setVm = SetExecutionViewModel(
@@ -290,7 +300,11 @@ class V2_1CompleteProductIntegrationTest {
                 (setVm.uiState.value as? SetExecutionUiState.Active)?.canStartDeviceAssisted == true
             }
 
-            composeRule.onNodeWithTag("button_set_execution_primary").performClick()
+            if ((setVm.uiState.value as? SetExecutionUiState.Active)?.exerciseSetupSheet?.visible == true) {
+                setVm.skipExerciseSetupAndStartSet()
+            } else {
+                composeRule.onNodeWithTag("button_set_execution_primary").performClick()
+            }
             composeRule.waitUntil(5_000) {
                 val active = setVm.uiState.value as? SetExecutionUiState.Active
                 active?.phase == SetExecutionPhase.InProgress && !active.isStartingPhysical
@@ -324,7 +338,11 @@ class V2_1CompleteProductIntegrationTest {
             composeRule.onNodeWithTag("set_execution_live_performance").assertIsDisplayed()
             composeRule.onNodeWithTag("text_rep_counter_value").assertTextContains("2")
 
-            composeRule.onNodeWithTag("button_set_execution_primary").performClick()
+            if ((setVm.uiState.value as? SetExecutionUiState.Active)?.exerciseSetupSheet?.visible == true) {
+                setVm.skipExerciseSetupAndStartSet()
+            } else {
+                composeRule.onNodeWithTag("button_set_execution_primary").performClick()
+            }
             composeRule.waitUntil(5_000) {
                 runBlocking {
                     val saved = isolated.container.workoutSessionRepository.getSession(ownerId, sessionId)
@@ -491,8 +509,14 @@ class V2_1CompleteProductIntegrationTest {
                     ),
                 )
 
+                kotlinx.coroutines.withTimeout(3_000) {
+                    deviceRepo.linkState.first { it.phase == com.ayasheta.pulsesmartgym.core.model.device.DeviceConnectionState.CONNECTED }
+                    deviceRepo.diagnostics.first { it.initialStatusValidated }
+                }
+
                 val responderJob = launch {
                     rawTransport.writtenCommands.first { it.isNotEmpty() && it[0] == 0x01.toByte() }
+                    delay(60)
                     rawTransport.emit(
                         BleTransportEvent.NotificationReceived(
                             BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
@@ -500,7 +524,7 @@ class V2_1CompleteProductIntegrationTest {
                             connectionToken = 1L,
                         ),
                     )
-                    delay(40)
+                    delay(80)
                     rawTransport.emit(
                         BleTransportEvent.NotificationReceived(
                             BleProtocolConfig.PULSE_IMU_CONTROL_STATUS_CHAR_UUID,
@@ -511,6 +535,9 @@ class V2_1CompleteProductIntegrationTest {
                 }
 
                 deviceRepo.sendCommand(PulseImuCommand.CAL)
+                kotlinx.coroutines.withTimeout(5_000) {
+                    deviceRepo.diagnostics.first { it.calibrationPhase == com.ayasheta.pulsesmartgym.core.model.device.CalibrationPhase.CALIBRATED }
+                }
                 for (warmup in 0 until 2) {
                     val warmupBatch = (0 until 5).map { j ->
                         doubleArrayOf(50_000.0 + (warmup * 5 + j) * 10_000.0, 0.0, 0.0, 9.80665)
@@ -591,7 +618,8 @@ class V2_1CompleteProductIntegrationTest {
                     motionFamily = entry.profile!!.motionFamily,
                     record = record,
                 )
-                assertTrue(coordinator.resolveReadiness(ownerId, exerciseId) is PhysicalReadinessResult.Ready)
+                val readinessAfterConfirm = coordinator.resolveReadiness(ownerId, exerciseId)
+                assertTrue("Expected Ready for $exerciseId, got $readinessAfterConfirm (diag=${deviceRepo.diagnostics.value})", readinessAfterConfirm is PhysicalReadinessResult.Ready)
             }
 
             val setVm = SetExecutionViewModel(
@@ -619,11 +647,12 @@ class V2_1CompleteProductIntegrationTest {
                 }
             }
 
-            composeRule.waitUntil(5_000) {
-                (setVm.uiState.value as? SetExecutionUiState.Active)?.canStartDeviceAssisted == true
+            composeRule.waitUntil(8_000) {
+                val active = setVm.uiState.value as? SetExecutionUiState.Active
+                active?.canStartDeviceAssisted == true && active.exerciseSetupSheet.visible
             }
-            composeRule.onNodeWithTag("button_set_execution_primary").performClick()
-            composeRule.waitUntil(5_000) {
+            setVm.skipExerciseSetupAndStartSet()
+            composeRule.waitUntil(8_000) {
                 val active = setVm.uiState.value as? SetExecutionUiState.Active
                 active?.phase == SetExecutionPhase.InProgress && !active.isStartingPhysical
             }
@@ -650,7 +679,11 @@ class V2_1CompleteProductIntegrationTest {
                 throw AssertionError("Linear workout timed out: state=${setVm.uiState.value}", t)
             }
             composeRule.onNodeWithTag("text_rep_counter_value").assertTextContains("2")
-            composeRule.onNodeWithTag("button_set_execution_primary").performClick()
+            if ((setVm.uiState.value as? SetExecutionUiState.Active)?.exerciseSetupSheet?.visible == true) {
+                setVm.skipExerciseSetupAndStartSet()
+            } else {
+                composeRule.onNodeWithTag("button_set_execution_primary").performClick()
+            }
             composeRule.waitUntil(5_000) {
                 runBlocking {
                     val saved = isolated.container.workoutSessionRepository.getSession(ownerId, sessionId)
@@ -785,7 +818,7 @@ class V2_1CompleteProductIntegrationTest {
     private class E2eTransport : BleTransport {
         private val _events = MutableSharedFlow<BleTransportEvent>(extraBufferCapacity = 256)
         override val events: Flow<BleTransportEvent> = _events.asSharedFlow()
-        val writtenCommands = MutableSharedFlow<ByteArray>(extraBufferCapacity = 16)
+        val writtenCommands = MutableSharedFlow<ByteArray>(replay = 4, extraBufferCapacity = 16)
         suspend fun emit(event: BleTransportEvent) = _events.emit(event)
         override fun checkAvailabilityAndPermissions() = DeviceOperationResult.Success
         override suspend fun startScan(config: BleProtocolConfig) = DeviceOperationResult.Success

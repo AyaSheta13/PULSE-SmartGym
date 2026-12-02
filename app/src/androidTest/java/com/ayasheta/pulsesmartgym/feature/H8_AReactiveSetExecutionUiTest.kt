@@ -348,7 +348,11 @@ class H8_AReactiveSetExecutionUiTest {
                 (setVm.uiState.value as? SetExecutionUiState.Active)?.canStartDeviceAssisted == true
             }
 
-            composeRule.onNodeWithTag("button_set_execution_primary").performClick()
+            if ((setVm.uiState.value as? SetExecutionUiState.Active)?.exerciseSetupSheet?.visible == true) {
+                setVm.skipExerciseSetupAndStartSet()
+            } else {
+                composeRule.onNodeWithTag("button_set_execution_primary").performClick()
+            }
             composeRule.waitUntil(timeoutMillis = 5_000) {
                 (setVm.uiState.value as? SetExecutionUiState.Active)?.phase == SetExecutionPhase.InProgress
             }
@@ -579,7 +583,11 @@ class H8_AReactiveSetExecutionUiTest {
             composeRule.waitUntil(timeoutMillis = 8_000) {
                 (setVm.uiState.value as? SetExecutionUiState.Active)?.canStartDeviceAssisted == true
             }
-            composeRule.onNodeWithTag("button_set_execution_primary").performClick()
+            if ((setVm.uiState.value as? SetExecutionUiState.Active)?.exerciseSetupSheet?.visible == true) {
+                setVm.skipExerciseSetupAndStartSet()
+            } else {
+                composeRule.onNodeWithTag("button_set_execution_primary").performClick()
+            }
             composeRule.waitUntil(timeoutMillis = 5_000) {
                 (setVm.uiState.value as? SetExecutionUiState.Active)?.phase == SetExecutionPhase.InProgress
             }

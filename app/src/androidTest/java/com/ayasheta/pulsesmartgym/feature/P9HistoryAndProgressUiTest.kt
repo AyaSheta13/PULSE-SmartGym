@@ -2,11 +2,14 @@ package com.ayasheta.pulsesmartgym.feature
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.ayasheta.pulsesmartgym.MainActivity
@@ -122,13 +125,14 @@ class P9HistoryAndProgressUiTest {
         activityRule.onNodeWithTag("session_details_back_button").performClick()
         activityRule.onNodeWithText(PulseTab.PROGRESS.label).performClick()
         activityRule.waitUntil(5_000) {
-            runCatching { activityRule.onNodeWithTag("progress_pr_card").assertExists(); true }.getOrDefault(false)
+            runCatching { activityRule.onNodeWithTag("progress_list").assertExists(); true }.getOrDefault(false)
         }
-        activityRule.onNodeWithText("82.5 kg").performScrollTo().assertIsDisplayed()
+        activityRule.onNodeWithTag("progress_list").performScrollToNode(hasTestTag("exercise_progress_card_ex_bench_press"))
+        activityRule.onNodeWithText("82.5 kg", substring = true).performScrollTo().assertIsDisplayed()
         activityRule.activityRule.scenario.recreate()
         activityRule.waitForIdle()
         activityRule.waitUntil(5_000) {
-            runCatching { activityRule.onNodeWithTag("progress_pr_card").assertExists(); true }.getOrDefault(false)
+            runCatching { activityRule.onNodeWithTag("progress_list").assertExists(); true }.getOrDefault(false)
         }
 
         // Open Session Details again -> Repeat This Workout -> fresh ACTIVE session
