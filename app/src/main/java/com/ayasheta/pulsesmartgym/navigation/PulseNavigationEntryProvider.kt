@@ -179,8 +179,8 @@ fun rememberPulseEntryProvider(
         DeviceViewModel(
             authRepository = dataContainer.authRepository,
             deviceRepository = dataContainer.deviceRepository,
-            fakeDeviceDataSource = dataContainer.fakeDeviceDataSource,
-            simulatedBleTransport = dataContainer.simulatedBleTransport,
+            fakeDeviceDataSource = if (isDebugEntryEnabled) dataContainer.fakeDeviceDataSource else null,
+            simulatedBleTransport = if (isDebugEntryEnabled) dataContainer.simulatedBleTransport else null,
         )
     }
     val deviceUiState by deviceViewModel.uiState.collectAsStateWithLifecycle()
@@ -729,13 +729,13 @@ fun rememberPulseEntryProvider(
                     workoutSessionRepository = scopedContainer.workoutSessionRepository,
                     userPreferencesRepository = scopedContainer.userPreferencesRepository,
                     deviceRepository = dataContainer.deviceRepository,
-                    fakeDeviceDataSource = dataContainer.fakeDeviceDataSource,
+                    fakeDeviceDataSource = if (isDebugEntryEnabled) dataContainer.fakeDeviceDataSource else null,
                     setDraftStore = setDraftStore,
                     savedStateHandle = createSavedStateHandle(),
                     executionEnvironment = key.environment,
                     physicalMeasurementCoordinator = dataContainer.physicalMeasurementCoordinator,
                     calibrationRepository = dataContainer.calibrationRepository,
-                    simulatedBleTransport = dataContainer.simulatedBleTransport,
+                    simulatedBleTransport = if (isDebugEntryEnabled) dataContainer.simulatedBleTransport else null,
                     repSoundPlayer = dataContainer.repSoundPlayer,
                 )
             }
@@ -844,7 +844,7 @@ fun rememberPulseEntryProvider(
                     workoutSessionRepository = scopedContainer.workoutSessionRepository,
                     userPreferencesRepository = scopedContainer.userPreferencesRepository,
                     deviceRepository = dataContainer.deviceRepository,
-                    fakeDeviceDataSource = dataContainer.fakeDeviceDataSource,
+                    fakeDeviceDataSource = if (isDebugEntryEnabled) dataContainer.fakeDeviceDataSource else null,
                     setDraftStore = setDraftStore,
                     savedStateHandle = createSavedStateHandle(),
                     executionEnvironment = key.environment,

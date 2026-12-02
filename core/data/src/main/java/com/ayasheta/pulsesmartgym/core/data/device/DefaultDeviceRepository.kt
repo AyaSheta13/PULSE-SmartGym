@@ -35,9 +35,12 @@ class DefaultDeviceRepository(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     val simulatedBleTransport: SimulatedBleTransport? = null,
     val simulatedBleDataSource: RealBleDeviceDataSource? = null,
+    private val allowSimulatedProvider: Boolean = true,
 ) : DeviceRepository {
 
-    private val _activeProviderType = MutableStateFlow(DeviceProviderType.SIMULATED)
+    private val _activeProviderType = MutableStateFlow(
+        if (allowSimulatedProvider) DeviceProviderType.SIMULATED else DeviceProviderType.REAL_BLE,
+    )
     override val activeProviderType: StateFlow<DeviceProviderType> = _activeProviderType.asStateFlow()
 
     private val _isDemoSessionActive = MutableStateFlow(false)
@@ -114,6 +117,7 @@ class DefaultDeviceRepository(
     }.stateIn(scope, SharingStarted.Eagerly, realBleDataSource.diagnostics.value)
 
     override fun selectProvider(providerType: DeviceProviderType) {
+        if (!allowSimulatedProvider && providerType == DeviceProviderType.SIMULATED) return
         if (_activeProviderType.value == providerType) return
         currentSource(_activeProviderType.value).resetToDisconnected()
         _activeProviderType.value = providerType
@@ -145,6 +149,7 @@ class DefaultDeviceRepository(
         }
 
     override fun setDemoSessionActive(active: Boolean) {
+        if (!allowSimulatedProvider && active) return
         _isDemoSessionActive.value = active
     }
 

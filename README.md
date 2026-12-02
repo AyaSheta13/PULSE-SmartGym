@@ -151,7 +151,25 @@ adb shell am start -n com.ayasheta.pulsesmartgym/.MainActivity
 - **Physical Device**: Open **My Device** → **Search & Connect Device** → grant Bluetooth scan/connect permissions → select `PULSE-IMU-01`.
 - **Debug Simulation (Debug builds only)**: Open **My Device** → select **Demo Simulator** → **Search & Connect Device** → connect `PULSE-001`. During workouts, simulated controls emit telemetry tagged `SIMULATED_TELEMETRY` and isolated from genuine user analytics.
 
-> Release APK (`app/build/outputs/apk/release/app-release-unsigned.apk`) and AAB (`app/build/outputs/bundle/release/app-release.aab`) are R8-minified and resource-shrunk; no release keystore is committed in the repository, so they are produced unsigned until signed for distribution. See [docs/APP_INSTALLATION_GUIDE.md](docs/APP_INSTALLATION_GUIDE.md).
+> Release APK (`app/build/outputs/apk/release/app-release-unsigned.apk`) and AAB (`app/build/outputs/bundle/release/app-release.aab`) are R8-minified and resource-shrunk, with simulation, developer diagnostics, and raw BLE packet capture disabled. No release keystore is committed in the repository, so release artifacts are produced unsigned unless local signing credentials are configured.
+
+### Generating a Signed Release APK
+1. Generate a local upload/release keystore outside git tracking (e.g., `pulse-release.jks` — `*.jks`, `*.keystore`, and `keystore.properties` are ignored by `.gitignore`):
+   ```bash
+   keytool -genkey -v -keystore pulse-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias pulse-release
+   ```
+2. Create a local `keystore.properties` in the project root (or set `PULSE_KEYSTORE_PATH`, `PULSE_KEYSTORE_PASSWORD`, `PULSE_KEY_ALIAS`, `PULSE_KEY_PASSWORD` environment variables):
+   ```properties
+   storeFile=pulse-release.jks
+   storePassword=YOUR_STORE_PASSWORD
+   keyAlias=pulse-release
+   keyPassword=YOUR_KEY_PASSWORD
+   ```
+3. Build the signed Release APK:
+   ```bash
+   ./gradlew :app:assembleRelease
+   ```
+   Output: `app/build/outputs/apk/release/app-release.apk`. See [docs/APP_INSTALLATION_GUIDE.md](docs/APP_INSTALLATION_GUIDE.md).
 
 ---
 
@@ -169,15 +187,15 @@ adb shell am start -n com.ayasheta.pulsesmartgym/.MainActivity
 | :---: | :---: | :---: | :---: | :---: |
 | <img src="docs/screenshots/home.png" width="165" alt="Home" /> | <img src="docs/screenshots/my_workouts.png" width="165" alt="My Workouts" /> | <img src="docs/screenshots/workout_details.png" width="165" alt="Workout Details" /> | <img src="docs/screenshots/exercise_library.png" width="165" alt="Exercise Library" /> | <img src="docs/screenshots/exercise_details.png" width="165" alt="Exercise Details" /> |
 
-### Active Workout, Rest Timer & Device Connection
-| Workout Session | Set Execution (Ready) | Set Execution (Live Telemetry) | Rest Timer | My Device (`Sim`) |
+### Active Workout, Sensor Setup & Device Connection
+| My Device | Sensor Setup Sheet | Active Workout Execution | Workout Summary | Rest Timer |
 | :---: | :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/workout_session.png" width="165" alt="Workout Session" /> | <img src="docs/screenshots/set_execution_ready.png" width="165" alt="Set Execution Ready" /> | <img src="docs/screenshots/set_execution_in_progress_live.png" width="165" alt="Set Execution Live" /> | <img src="docs/screenshots/rest_timer.png" width="165" alt="Rest Timer" /> | <img src="docs/screenshots/device_connection.png" width="165" alt="My Device" /> |
+| <img src="docs/screenshots/my_device.png" width="165" alt="My Device" /> | <img src="docs/screenshots/sensor_setup_sheet.png" width="165" alt="Sensor Setup Bottom Sheet" /> | <img src="docs/screenshots/active_workout_execution.png" width="165" alt="Active Workout Execution" /> | <img src="docs/screenshots/workout_summary.png" width="165" alt="Workout Summary" /> | <img src="docs/screenshots/rest_timer.png" width="165" alt="Rest Timer" /> |
 
-### Results, History, Progress & Settings
-| Workout Results | History | Session Details | Progress Dashboard | Profile & Settings |
+### Results, History, Progress, Analytics & Settings
+| History | Progress Dashboard | Exercise Analytics | Exercise Notes | Profile & Settings |
 | :---: | :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/workout_results.png" width="165" alt="Workout Results" /> | <img src="docs/screenshots/history.png" width="165" alt="History" /> | <img src="docs/screenshots/session_details.png" width="165" alt="Session Details" /> | <img src="docs/screenshots/training_progress.png" width="165" alt="Progress Dashboard" /> | <img src="docs/screenshots/profile_settings.png" width="165" alt="Profile & Settings" /> |
+| <img src="docs/screenshots/history.png" width="165" alt="History" /> | <img src="docs/screenshots/training_progress.png" width="165" alt="Progress Dashboard" /> | <img src="docs/screenshots/exercise_performance_analytics.png" width="165" alt="Individual Exercise Performance Analytics" /> | <img src="docs/screenshots/exercise_notes.png" width="165" alt="Exercise Notes" /> | <img src="docs/screenshots/profile_settings.png" width="165" alt="Profile & Settings" /> |
 
 ---
 

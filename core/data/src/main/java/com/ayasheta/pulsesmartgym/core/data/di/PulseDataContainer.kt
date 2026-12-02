@@ -150,8 +150,9 @@ open class PulseDataContainer(
         DefaultDeviceRepository(
             fakeDataSource = fakeDeviceDataSource,
             realBleDataSource = realBleDeviceDataSource,
-            simulatedBleTransport = simulatedBleTransport,
-            simulatedBleDataSource = simulatedBleDeviceDataSource,
+            simulatedBleTransport = if (isDebuggable) simulatedBleTransport else null,
+            simulatedBleDataSource = if (isDebuggable) simulatedBleDeviceDataSource else null,
+            allowSimulatedProvider = isDebuggable,
         )
     }
 
