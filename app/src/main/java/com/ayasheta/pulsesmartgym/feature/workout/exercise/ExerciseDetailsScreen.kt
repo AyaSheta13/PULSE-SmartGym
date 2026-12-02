@@ -1,7 +1,11 @@
 package com.ayasheta.pulsesmartgym.feature.workout.exercise
 
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.os.Build
+import android.widget.ImageView
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,23 +28,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ayasheta.pulsesmartgym.core.designsystem.component.generic.PulseTopAppBar
 import com.ayasheta.pulsesmartgym.core.designsystem.component.generic.PulseTopAppBarStyle
@@ -143,17 +150,14 @@ fun ExerciseDetailsScreenContent(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(216.dp)
+                                .height(236.dp)
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(Color(0xFFF6F3F2))
-                                .padding(12.dp),
+                                .background(Color(0xFF141517)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Image(
-                                painter = painterResource(id = uiState.imageRes),
-                                contentDescription = "${uiState.name} illustration",
-                                contentScale = ContentScale.Fit,
-                                colorFilter = ColorFilter.tint(WorkoutPalette.TextPrimary),
+                            AnimatedExerciseWebpView(
+                                resId = uiState.imageRes,
+                                contentDescription = "${uiState.name} demonstration",
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .testTag("exercise_details_image"),
@@ -216,6 +220,70 @@ fun ExerciseDetailsScreenContent(
             }
         }
     }
+}
+
+@Composable
+private fun AnimatedExerciseWebpView(
+    @DrawableRes resId: Int,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var activeAnimatedDrawable by remember(resId) {
+        mutableStateOf<AnimatedImageDrawable?>(null)
+    }
+
+    DisposableEffect(lifecycleOwner, activeAnimatedDrawable) {
+        val drawable = activeAnimatedDrawable
+        val observer = LifecycleEventObserver { _, event ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && drawable != null) {
+                when (event) {
+                    Lifecycle.Event.ON_START -> drawable.start()
+                    Lifecycle.Event.ON_STOP -> drawable.stop()
+                    else -> Unit
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                drawable?.stop()
+            }
+        }
+    }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            ImageView(context).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                adjustViewBounds = false
+            }
+        },
+        update = { imageView ->
+            imageView.contentDescription = contentDescription
+            val taggedResId = imageView.tag as? Int
+            if (taggedResId != resId) {
+                imageView.tag = resId
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val source = ImageDecoder.createSource(imageView.context.resources, resId)
+                    val decoded = ImageDecoder.decodeDrawable(source)
+                    imageView.setImageDrawable(decoded)
+                    if (decoded is AnimatedImageDrawable) {
+                        decoded.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                        decoded.start()
+                        activeAnimatedDrawable = decoded
+                    } else {
+                        activeAnimatedDrawable = null
+                    }
+                } else {
+                    imageView.setImageResource(resId)
+                    activeAnimatedDrawable = null
+                }
+            }
+        },
+    )
 }
 
 @Composable

@@ -102,32 +102,32 @@ fun resolveExerciseDetailIllustrationRes(
     imageKey: String?,
     muscleGroup: MuscleGroup? = null,
 ): Int = when (imageKey?.removePrefix("ex_")) {
-    "bench_press" -> R.drawable.ex_anim_bench_press_2
-    "db_flat_press" -> R.drawable.ex_anim_db_flat_press_2
-    "cable_row" -> R.drawable.ex_anim_cable_row_2
-    "cable_fly" -> R.drawable.ex_anim_cable_fly_2
-    "bicep_curl" -> R.drawable.ex_anim_bicep_curl_2
-    "db_preacher_curl" -> R.drawable.ex_anim_preacher_curl_2
-    "lateral_raise" -> R.drawable.ex_anim_lateral_raise_2
-    "db_shoulder_press" -> R.drawable.ex_anim_shoulder_press_2
-    "back_squat" -> R.drawable.ex_anim_back_squat_2
-    "smith_squat" -> R.drawable.ex_anim_smith_squat_2
-    "leg_press" -> R.drawable.ex_anim_leg_press_2
-    "leg_extension" -> R.drawable.ex_anim_leg_extension_2
-    "romanian_deadlift" -> R.drawable.ex_anim_romanian_deadlift_2
-    "db_incline_press" -> R.drawable.ex_anim_incline_press_2
-    "barbell_row" -> R.drawable.ex_anim_barbell_row_2
-    "lat_pulldown" -> R.drawable.ex_anim_lat_pulldown_2
-    "calf_raise" -> R.drawable.ex_anim_calf_raise_2
-    "tricep_pushdown" -> R.drawable.ex_anim_tricep_pushdown_2
+    "bench_press" -> R.drawable.ex_anim_bench_press
+    "db_flat_press" -> R.drawable.ex_anim_db_flat_press
+    "cable_row" -> R.drawable.ex_anim_cable_row
+    "cable_fly" -> R.drawable.ex_anim_cable_fly
+    "bicep_curl" -> R.drawable.ex_anim_bicep_curl
+    "db_preacher_curl" -> R.drawable.ex_anim_preacher_curl
+    "lateral_raise" -> R.drawable.ex_anim_lateral_raise
+    "db_shoulder_press" -> R.drawable.ex_anim_shoulder_press
+    "back_squat" -> R.drawable.ex_anim_back_squat
+    "smith_squat" -> R.drawable.ex_anim_smith_squat
+    "leg_press" -> R.drawable.ex_anim_leg_press
+    "leg_extension" -> R.drawable.ex_anim_leg_extension
+    "romanian_deadlift" -> R.drawable.ex_anim_romanian_deadlift
+    "db_incline_press" -> R.drawable.ex_anim_incline_press
+    "barbell_row" -> R.drawable.ex_anim_barbell_row
+    "lat_pulldown" -> R.drawable.ex_anim_lat_pulldown
+    "calf_raise" -> R.drawable.ex_anim_calf_raise
+    "tricep_pushdown" -> R.drawable.ex_anim_tricep_pushdown
     else -> when (muscleGroup) {
-        MuscleGroup.CHEST -> R.drawable.ex_anim_bench_press_2
-        MuscleGroup.BACK -> R.drawable.ex_anim_lat_pulldown_2
-        MuscleGroup.SHOULDERS -> R.drawable.ex_anim_lateral_raise_2
-        MuscleGroup.BICEPS -> R.drawable.ex_anim_bicep_curl_2
-        MuscleGroup.TRICEPS -> R.drawable.ex_anim_tricep_pushdown_2
-        MuscleGroup.LEGS -> R.drawable.ex_anim_back_squat_2
-        MuscleGroup.CORE, MuscleGroup.FULL_BODY, null -> R.drawable.ex_anim_bench_press_2
+        MuscleGroup.CHEST -> R.drawable.ex_anim_bench_press
+        MuscleGroup.BACK -> R.drawable.ex_anim_lat_pulldown
+        MuscleGroup.SHOULDERS -> R.drawable.ex_anim_lateral_raise
+        MuscleGroup.BICEPS -> R.drawable.ex_anim_bicep_curl
+        MuscleGroup.TRICEPS -> R.drawable.ex_anim_tricep_pushdown
+        MuscleGroup.LEGS -> R.drawable.ex_anim_back_squat
+        MuscleGroup.CORE, MuscleGroup.FULL_BODY, null -> R.drawable.ex_anim_bench_press
     }
 }
 
