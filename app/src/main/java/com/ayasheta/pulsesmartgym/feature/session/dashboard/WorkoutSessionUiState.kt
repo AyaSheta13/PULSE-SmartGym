@@ -20,6 +20,7 @@ data class SessionSetRowUiModel(
     val targetLoad: WeightLoad?,
     val targetRestSeconds: Int?,
     val performed: PerformedSetUiModel?,
+    val isLocked: Boolean = false,
 )
 
 data class SessionExerciseUiModel(

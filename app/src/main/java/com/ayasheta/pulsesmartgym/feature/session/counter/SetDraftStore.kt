@@ -37,6 +37,30 @@ data class SetExecutionDraft(
 
 class SetDraftStore {
     private val drafts = ConcurrentHashMap<String, SetExecutionDraft>()
+    private val setupHandledKeys = ConcurrentHashMap.newKeySet<String>()
+
+    private fun setupKey(
+        ownerId: String,
+        environment: ExecutionEnvironmentKind,
+        sessionId: String,
+        exerciseId: String,
+    ): String = "$ownerId::${environment.name}::$sessionId::$exerciseId"
+
+    fun isExerciseSetupHandled(
+        ownerId: String,
+        environment: ExecutionEnvironmentKind,
+        sessionId: String,
+        exerciseId: String,
+    ): Boolean = setupHandledKeys.contains(setupKey(ownerId, environment, sessionId, exerciseId))
+
+    fun markExerciseSetupHandled(
+        ownerId: String,
+        environment: ExecutionEnvironmentKind,
+        sessionId: String,
+        exerciseId: String,
+    ) {
+        setupHandledKeys.add(setupKey(ownerId, environment, sessionId, exerciseId))
+    }
 
     private fun key(
         ownerId: String,
@@ -68,18 +92,22 @@ class SetDraftStore {
 
     fun clearForEnvironment(environment: ExecutionEnvironmentKind) {
         drafts.entries.removeIf { it.value.environment == environment }
+        setupHandledKeys.removeIf { it.contains("::${environment.name}::") }
     }
 
     fun clearForOtherOwners(activeOwnerId: String?) {
         if (activeOwnerId == null) {
             drafts.clear()
+            setupHandledKeys.clear()
         } else {
             drafts.entries.removeIf { it.value.ownerId != activeOwnerId }
+            setupHandledKeys.removeIf { !it.startsWith("$activeOwnerId::") }
         }
     }
 
     fun clearAll() {
         drafts.clear()
+        setupHandledKeys.clear()
     }
 }
 

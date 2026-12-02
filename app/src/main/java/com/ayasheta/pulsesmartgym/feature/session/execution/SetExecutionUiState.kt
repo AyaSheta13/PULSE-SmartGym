@@ -83,6 +83,7 @@ sealed interface SetExecutionUiState {
         val isFinalizing: Boolean = false,
         val trackingPausedReason: String? = null,
         val unresolvedFinalizationLoss: Boolean = false,
+        val exerciseSetupSheet: ExerciseSetupSheetState = ExerciseSetupSheetState(),
     ) : SetExecutionUiState {
         val totalDisplayedReps: Int get() = fullReps + partialReps + unclassifiedReps
         val isStarted: Boolean get() = phase != SetExecutionPhase.Ready
@@ -109,3 +110,21 @@ sealed interface SetExecutionEvent {
         val restErrorMessage: String?,
     ) : SetExecutionEvent
 }
+
+enum class ExerciseSetupStage {
+    INSTRUCTIONS,
+    PREPARING_SENSOR,
+    TEST_REP_WAITING,
+    TEST_REP_DETECTED,
+    TEST_REP_FAILED,
+    AUTO_TRACKING_UNAVAILABLE,
+}
+
+data class ExerciseSetupSheetState(
+    val visible: Boolean = false,
+    val exerciseName: String = "",
+    val sourceExerciseId: String? = null,
+    val isSimulated: Boolean = false,
+    val stage: ExerciseSetupStage = ExerciseSetupStage.INSTRUCTIONS,
+    val statusMessage: String? = null,
+)

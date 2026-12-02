@@ -52,7 +52,6 @@ fun MyDeviceScreen(
     onStartWorkoutWithAutoTracking: () -> Unit,
     showDeveloperDiagnostics: Boolean = false,
     onOpenDeveloperDiagnostics: () -> Unit = {},
-    onOpenCalibrationWorkflow: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     MyDeviceScreenContent(
@@ -73,7 +72,6 @@ fun MyDeviceScreen(
         onDisconnectClick = viewModel::disconnect,
         showDeveloperDiagnostics = showDeveloperDiagnostics,
         onOpenDeveloperDiagnostics = onOpenDeveloperDiagnostics,
-        onOpenCalibrationWorkflow = onOpenCalibrationWorkflow,
     )
 }
 
@@ -88,7 +86,6 @@ fun MyDeviceScreenContent(
     onDisconnectClick: () -> Unit,
     showDeveloperDiagnostics: Boolean = false,
     onOpenDeveloperDiagnostics: () -> Unit = {},
-    onOpenCalibrationWorkflow: () -> Unit = {},
 ) {
     val link = uiState.linkState
     val isConnected = link.phase == DeviceConnectionState.CONNECTED
@@ -332,61 +329,6 @@ fun MyDeviceScreenContent(
                             else -> Color(0xFFD97706)
                         }
                         StatusRow("Data Stream", streamLabel, valueColor = streamColor)
-
-                        StatusRow(
-                            "Sensor Zeroing",
-                            if (link.isCalibrated) "Calibrated" else "Done during exercise setup",
-                            valueColor = if (link.isCalibrated) Color(0xFF0A8F63) else Color(0xFF6B7280),
-                        )
-                        StatusRow(
-                            "Auto-Tracking",
-                            when {
-                                isSensorHealthy && isStreamActive && link.isCalibrated -> "Ready"
-                                isSensorHealthy && isStreamActive -> "Setup in Workout"
-                                else -> "Checking Sensor..."
-                            },
-                            valueColor = if (isSensorHealthy && isStreamActive) Color(0xFF0A8F63) else Color(0xFFD97706),
-                        )
-                    } else {
-                        StatusRow(
-                            "Auto-Tracking",
-                            "Demo Auto-Tracking Ready",
-                            valueColor = Color(0xFF0A8F63),
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White)
-                        .border(BorderStroke(1.dp, Color(0xFFE5DFD9)), RoundedCornerShape(14.dp))
-                        .clickable(onClick = onOpenCalibrationWorkflow)
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                        .testTag("button_open_calibration_workflow"),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        BasicText(
-                            text = "Sensor Calibration",
-                            style = PulseTheme.typography.label.copy(
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = WorkoutPalette.TextPrimary,
-                            ),
-                        )
-                        BasicText(
-                            text = "Setup →",
-                            style = PulseTheme.typography.label.copy(
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = WorkoutPalette.PrimaryCoral,
-                            ),
-                        )
                     }
                 }
 

@@ -7,10 +7,12 @@ import com.ayasheta.pulsesmartgym.core.data.device.DeviceEventNormalizer
 import com.ayasheta.pulsesmartgym.core.data.device.FakeDeviceDataSource
 import com.ayasheta.pulsesmartgym.core.data.device.ble.SimulatedBleTransport
 import com.ayasheta.pulsesmartgym.core.data.device.NormalizedRepResult
+import com.ayasheta.pulsesmartgym.core.data.motion.CalibrationQualityValidator
 import com.ayasheta.pulsesmartgym.core.data.motion.DeliveryTerminalOutcome
 import com.ayasheta.pulsesmartgym.core.data.motion.LiveMotionChartState
 import com.ayasheta.pulsesmartgym.core.data.motion.PhysicalMeasurementCoordinator
 import com.ayasheta.pulsesmartgym.core.data.motion.PhysicalReadinessResult
+import com.ayasheta.pulsesmartgym.core.data.motion.PulseMotionProcessingEngine
 import com.ayasheta.pulsesmartgym.core.data.motion.ReconnectWindowResult
 import com.ayasheta.pulsesmartgym.core.data.motion.StartWindowResult
 import com.ayasheta.pulsesmartgym.core.data.motion.TrackingWindowContext
@@ -21,17 +23,28 @@ import com.ayasheta.pulsesmartgym.core.designsystem.component.chips.PulseBluetoo
 import com.ayasheta.pulsesmartgym.core.model.common.DomainResult
 import com.ayasheta.pulsesmartgym.core.model.common.WeightLoad
 import com.ayasheta.pulsesmartgym.core.model.common.WeightUnit
+import com.ayasheta.pulsesmartgym.core.model.device.CalibrationPhase
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceConnectionState
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceEvent
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceOperationResult
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceProviderType
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceRepository
 import com.ayasheta.pulsesmartgym.core.model.device.ExecutionEnvironmentKind
+import com.ayasheta.pulsesmartgym.core.model.device.ImuSample
+import com.ayasheta.pulsesmartgym.core.model.device.ImuStreamState
 import com.ayasheta.pulsesmartgym.core.model.device.MeasurementOrigin
+import com.ayasheta.pulsesmartgym.core.model.device.PulseImuCommand
 import com.ayasheta.pulsesmartgym.core.model.device.RepClassification
 import com.ayasheta.pulsesmartgym.core.model.device.RepMeasurement
 import com.ayasheta.pulsesmartgym.core.model.device.TrackingMode
 import com.ayasheta.pulsesmartgym.core.model.exercise.ExerciseTrackingCatalog
+import com.ayasheta.pulsesmartgym.core.model.motion.MeasurementEngineEvent
+import com.ayasheta.pulsesmartgym.core.model.motion.MotionCalibrationState
+import com.ayasheta.pulsesmartgym.core.model.motion.MotionProcessingConfig
+import com.ayasheta.pulsesmartgym.core.model.motion.MountingOrientation
+import com.ayasheta.pulsesmartgym.core.model.motion.PhysicalImuExerciseCatalog
+import com.ayasheta.pulsesmartgym.core.model.motion.ScopedCalibrationRecord
+import com.ayasheta.pulsesmartgym.core.model.motion.SensorCoordinateTransform
 import com.ayasheta.pulsesmartgym.core.model.profile.AuthState
 import com.ayasheta.pulsesmartgym.core.model.repository.AuthRepository
 import com.ayasheta.pulsesmartgym.core.model.repository.CalibrationRepository
@@ -53,6 +66,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -61,6 +77,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -174,6 +191,9 @@ class SetExecutionViewModel(
 
     private var startJob: kotlinx.coroutines.Job? = null
     private var readinessJob: kotlinx.coroutines.Job? = null
+    private var setupJob: kotlinx.coroutines.Job? = null
+    @Volatile
+    private var setupAutoTriggered = false
     private val consumerId = java.util.UUID.randomUUID().toString()
     @Volatile
     private var finalizingWindowId: String? = null
@@ -190,6 +210,7 @@ class SetExecutionViewModel(
     private val confirmedSaveIncompleteFlow = MutableStateFlow(false)
     private val ledgerLock = Any()
     private val physicalReadinessFlow = MutableStateFlow<PhysicalReadinessResult?>(null)
+    private val exerciseSetupSheetFlow = MutableStateFlow(ExerciseSetupSheetState())
 
     init {
         if ((phaseFlow.value == SetExecutionPhase.InProgress || phaseFlow.value == SetExecutionPhase.TrackingPaused) &&
@@ -288,6 +309,7 @@ class SetExecutionViewModel(
                                 chartFlow,
                                 physicalReadinessFlow,
                                 diagKeyFlow,
+                                exerciseSetupSheetFlow,
                             ) { args ->
                                 @Suppress("UNCHECKED_CAST")
                                 val session = args[0] as WorkoutSession?
@@ -302,6 +324,7 @@ class SetExecutionViewModel(
                                 val liveChart = args[5] as LiveMotionChartState
                                 val physicalReadiness = args[6] as PhysicalReadinessResult?
                                 val diagKey = args[7] as String
+                                val setupSheet = args[8] as ExerciseSetupSheetState
                                 latestSession = session
 
                                 val completed = completionStateFlow.value
@@ -525,6 +548,7 @@ class SetExecutionViewModel(
                                     isFinalizing = statuses.isFinalizing && effectivePhase != SetExecutionPhase.RecoverableError,
                                     trackingPausedReason = statuses.trackingPausedReason,
                                     unresolvedFinalizationLoss = statuses.unresolvedFinalizationLoss,
+                                    exerciseSetupSheet = setupSheet,
                                 )
                             }
                         }
@@ -532,6 +556,28 @@ class SetExecutionViewModel(
                 }
                 .collectLatest { state ->
                     _uiState.value = state
+                    if (state is SetExecutionUiState.Active &&
+                        state.setIndex == 1 &&
+                        state.phase == SetExecutionPhase.Ready &&
+                        deviceRepository.linkState.value.phase == DeviceConnectionState.CONNECTED &&
+                        !setupAutoTriggered &&
+                        !state.exerciseSetupSheet.visible
+                    ) {
+                        val ownerId = activeOwnerId
+                        val sourceExId = latestSession?.exercises?.firstOrNull { it.id == exerciseId }?.sourceExerciseId
+                        if (ownerId != null &&
+                            setDraftStore?.isExerciseSetupHandled(ownerId, executionEnvironment, sessionId, exerciseId) != true
+                        ) {
+                            setupAutoTriggered = true
+                            exerciseSetupSheetFlow.value = ExerciseSetupSheetState(
+                                visible = true,
+                                exerciseName = state.exerciseName,
+                                sourceExerciseId = sourceExId,
+                                isSimulated = deviceRepository.linkState.value.providerType == DeviceProviderType.SIMULATED,
+                                stage = ExerciseSetupStage.INSTRUCTIONS,
+                            )
+                        }
+                    }
                 }
         }
     }
@@ -1357,6 +1403,326 @@ class SetExecutionViewModel(
         val ownerId = activeOwnerId ?: return
         val sourceExId = latestSession?.exercises?.firstOrNull { it.id == exerciseId }?.sourceExerciseId ?: return
         refreshPhysicalReadiness(ownerId, sourceExId)
+    }
+
+    private sealed interface SensorPrepResult {
+        data object Ready : SensorPrepResult
+        data class Unavailable(val reason: String) : SensorPrepResult
+    }
+
+    fun startExerciseSetupTestRep() {
+        runExerciseSetupTestRep()
+    }
+
+    fun retryExerciseSetupTestRep() {
+        runExerciseSetupTestRep()
+    }
+
+    fun simulateExerciseSetupTestRep() {
+        val sourceExId = latestSession?.exercises?.firstOrNull { it.id == exerciseId }?.sourceExerciseId ?: return
+        simulatedBleTransport?.enqueueExerciseRep(sourceExId, fullRep = true)
+    }
+
+    fun skipExerciseSetupAndStartSet() {
+        val ownerId = activeOwnerId ?: return
+        val sourceExId = latestSession?.exercises?.firstOrNull { it.id == exerciseId }?.sourceExerciseId
+        setupJob?.cancel()
+        setupJob = viewModelScope.launch {
+            exerciseSetupSheetFlow.value = exerciseSetupSheetFlow.value.copy(
+                stage = ExerciseSetupStage.PREPARING_SENSOR,
+                statusMessage = "Preparing sensor...",
+            )
+            when (val prep = ensureSensorPreparedForExercise(ownerId, sourceExId)) {
+                SensorPrepResult.Ready -> {
+                    setDraftStore?.markExerciseSetupHandled(ownerId, executionEnvironment, sessionId, exerciseId)
+                    exerciseSetupSheetFlow.value = ExerciseSetupSheetState(visible = false)
+                    startSet()
+                }
+                is SensorPrepResult.Unavailable -> {
+                    exerciseSetupSheetFlow.value = exerciseSetupSheetFlow.value.copy(
+                        stage = ExerciseSetupStage.AUTO_TRACKING_UNAVAILABLE,
+                        statusMessage = prep.reason,
+                    )
+                }
+            }
+        }
+    }
+
+    fun startSetAfterExerciseSetupTest() {
+        val ownerId = activeOwnerId
+        if (ownerId != null) {
+            setDraftStore?.markExerciseSetupHandled(ownerId, executionEnvironment, sessionId, exerciseId)
+        }
+        setupJob?.cancel()
+        exerciseSetupSheetFlow.value = ExerciseSetupSheetState(visible = false)
+        startSet()
+    }
+
+    fun continueManuallyFromExerciseSetup() {
+        val ownerId = activeOwnerId
+        if (ownerId != null) {
+            setDraftStore?.markExerciseSetupHandled(ownerId, executionEnvironment, sessionId, exerciseId)
+        }
+        setupJob?.cancel()
+        exerciseSetupSheetFlow.value = ExerciseSetupSheetState(visible = false)
+        isFallbackManualFlow.value = true
+        savedStateHandle[fallbackKey] = true
+        startSet()
+    }
+
+    fun dismissExerciseSetupSheet() {
+        val ownerId = activeOwnerId
+        if (ownerId != null) {
+            setDraftStore?.markExerciseSetupHandled(ownerId, executionEnvironment, sessionId, exerciseId)
+        }
+        setupJob?.cancel()
+        exerciseSetupSheetFlow.value = ExerciseSetupSheetState(visible = false)
+    }
+
+    private fun runExerciseSetupTestRep() {
+        val ownerId = activeOwnerId ?: return
+        val sourceExId = latestSession?.exercises?.firstOrNull { it.id == exerciseId }?.sourceExerciseId
+        setupJob?.cancel()
+        setupJob = viewModelScope.launch {
+            exerciseSetupSheetFlow.value = exerciseSetupSheetFlow.value.copy(
+                stage = ExerciseSetupStage.PREPARING_SENSOR,
+                statusMessage = "Preparing sensor...",
+            )
+            when (val prep = ensureSensorPreparedForExercise(ownerId, sourceExId)) {
+                is SensorPrepResult.Unavailable -> {
+                    exerciseSetupSheetFlow.value = exerciseSetupSheetFlow.value.copy(
+                        stage = ExerciseSetupStage.AUTO_TRACKING_UNAVAILABLE,
+                        statusMessage = prep.reason,
+                    )
+                    return@launch
+                }
+                SensorPrepResult.Ready -> Unit
+            }
+
+            val entry = PhysicalImuExerciseCatalog.findEntry(sourceExId)
+            val profile = entry?.profile
+            if (entry == null || profile == null) {
+                exerciseSetupSheetFlow.value = exerciseSetupSheetFlow.value.copy(
+                    stage = ExerciseSetupStage.AUTO_TRACKING_UNAVAILABLE,
+                    statusMessage = "Auto-tracking is not available for this exercise.",
+                )
+                return@launch
+            }
+
+            exerciseSetupSheetFlow.value = exerciseSetupSheetFlow.value.copy(
+                stage = ExerciseSetupStage.TEST_REP_WAITING,
+                statusMessage = "Perform 1 repetition now",
+            )
+
+            val calRecord = calibrationRepository?.getCalibration(
+                ownerId = ownerId,
+                deviceId = deviceRepository.linkState.value.selectedDevice?.id ?: "",
+                exerciseId = entry.exerciseId,
+            )
+            val engine = PulseMotionProcessingEngine()
+            engine.configure(
+                config = MotionProcessingConfig.forProfile(
+                    profile = profile,
+                    requireGyroCalibratedForCounting = true,
+                    allowRawModeSamples = false,
+                    coordinateTransform = SensorCoordinateTransform(
+                        placement = profile.placement,
+                        mountingOrientation = calRecord?.mountingOrientation ?: MountingOrientation.IDENTITY,
+                        referenceRollDeg = calRecord?.referenceRollDeg ?: 0f,
+                        referencePitchDeg = calRecord?.referencePitchDeg ?: 0f,
+                        applyReferenceZeroing = true,
+                    ),
+                ),
+                calibration = MotionCalibrationState(
+                    gyroBiasXDps = calRecord?.gyroBiasXDps ?: 0f,
+                    gyroBiasYDps = calRecord?.gyroBiasYDps ?: 0f,
+                    gyroBiasZDps = calRecord?.gyroBiasZDps ?: 0f,
+                    isGyroCalibrated = true,
+                    isOrientationCalibrated = true,
+                    calibrationRevision = calRecord?.calibrationRevision ?: 1L,
+                ),
+            )
+            val link = deviceRepository.linkState.value
+            val epoch = deviceRepository.diagnostics.value.latestImuSample?.streamEpoch ?: 1L
+            engine.startWindow(
+                connectionGeneration = link.connectionGeneration,
+                streamEpoch = epoch,
+                windowId = "test_rep_${sessionId}_${exerciseId}",
+            )
+
+            var detected = false
+            kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+                deviceRepository.imuSamples
+                    .filter { it.connectionGeneration == link.connectionGeneration }
+                    .firstOrNull { sample ->
+                        val events = engine.processSample(sample)
+                        if (events.any { it is MeasurementEngineEvent.RepCompleted }) {
+                            detected = true
+                            true
+                        } else {
+                            false
+                        }
+                    }
+            }
+            engine.stopWindow()
+
+            exerciseSetupSheetFlow.value = if (detected) {
+                exerciseSetupSheetFlow.value.copy(
+                    stage = ExerciseSetupStage.TEST_REP_DETECTED,
+                    statusMessage = "Repetition detected! Ready to start Set 1.",
+                )
+            } else {
+                exerciseSetupSheetFlow.value.copy(
+                    stage = ExerciseSetupStage.TEST_REP_FAILED,
+                    statusMessage = "No repetition detected. Try again or continue manually.",
+                )
+            }
+        }
+    }
+
+    private suspend fun ensureSensorPreparedForExercise(
+        ownerId: String,
+        sourceExerciseId: String?,
+    ): SensorPrepResult {
+        val coordinator = physicalMeasurementCoordinator
+            ?: return if (executionEnvironment == ExecutionEnvironmentKind.DEMO) {
+                SensorPrepResult.Ready
+            } else {
+                SensorPrepResult.Unavailable("Automatic tracking is unavailable. You can continue manually.")
+            }
+
+        val entry = PhysicalImuExerciseCatalog.findEntry(sourceExerciseId)
+        val profile = entry?.profile
+        if (entry == null || profile == null || !profile.isRepetitivelyTrackable) {
+            return SensorPrepResult.Unavailable(
+                "Auto-tracking is not available for this exercise. You can continue manually.",
+            )
+        }
+
+        val link = deviceRepository.linkState.value
+        val deviceId = link.selectedDevice?.id
+        if (link.phase != DeviceConnectionState.CONNECTED || deviceId.isNullOrBlank()) {
+            return SensorPrepResult.Unavailable("Sensor is not connected. You can continue manually.")
+        }
+
+        // Already ready for this exercise and connection
+        if (coordinator.resolveReadiness(ownerId, entry.exerciseId) is PhysicalReadinessResult.Ready) {
+            val existing = calibrationRepository?.getCalibration(ownerId, deviceId, entry.exerciseId)
+            if (existing != null) {
+                physicalReadinessFlow.value = PhysicalReadinessResult.Ready(
+                    entry = entry,
+                    profile = profile,
+                    calibration = existing,
+                )
+            }
+            return SensorPrepResult.Ready
+        }
+
+        val diag = deviceRepository.diagnostics.value
+        var status = deviceRepository.deviceStatus.value
+        if (status?.rawMode == true) {
+            val rawRes = deviceRepository.sendCommand(PulseImuCommand.RAW0)
+            if (rawRes is DeviceOperationResult.Failure) {
+                return SensorPrepResult.Unavailable(rawRes.message ?: "Sensor preparation failed. Continue manually.")
+            }
+        }
+
+        if (diag.calibrationPhase != CalibrationPhase.CALIBRATED || status?.gyroCal != true) {
+            val calCmd = deviceRepository.sendCommand(PulseImuCommand.CAL)
+            if (calCmd is DeviceOperationResult.Failure) {
+                return SensorPrepResult.Unavailable(calCmd.message ?: "Sensor preparation failed. Continue manually.")
+            }
+            val calOk = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                deviceRepository.diagnostics.first {
+                    it.calibrationPhase == CalibrationPhase.CALIBRATED &&
+                        it.streamState == ImuStreamState.STREAMING
+                }
+                true
+            } ?: false
+            if (!calOk) {
+                return SensorPrepResult.Unavailable("Sensor preparation timed out. You can continue manually.")
+            }
+        }
+
+        val streamReady = kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+            deviceRepository.diagnostics.first {
+                it.streamState == ImuStreamState.STREAMING &&
+                    it.latestImuSample != null &&
+                    it.latestImuSample?.connectionGeneration == link.connectionGeneration &&
+                    it.latestImuSample?.quality?.gyroCalApplied == true
+            }
+            true
+        } ?: false
+        if (!streamReady) {
+            return SensorPrepResult.Unavailable("Waiting for live sensor stream failed. Continue manually.")
+        }
+
+        // Collect a brief stationary baseline using existing CalibrationQualityValidator
+        val baselineSamples = ArrayList<ImuSample>(25)
+        kotlinx.coroutines.withTimeoutOrNull(1_200L) {
+            deviceRepository.imuSamples
+                .filter { sample ->
+                    sample.connectionGeneration == link.connectionGeneration &&
+                        !sample.quality.imuError &&
+                        !sample.quality.saturated
+                }
+                .take(25)
+                .collect { sample ->
+                    baselineSamples.add(sample)
+                }
+        }
+
+        status = deviceRepository.deviceStatus.value
+            ?: return SensorPrepResult.Unavailable("Sensor status unavailable. Continue manually.")
+        if (!status.imuOk || status.calMotionErr) {
+            return SensorPrepResult.Unavailable("Sensor health check failed. Continue manually.")
+        }
+
+        val baseline = if (baselineSamples.isNotEmpty()) {
+            CalibrationQualityValidator.computeStationaryBaseline(
+                samples = baselineSamples,
+                placement = profile.placement,
+            )
+        } else {
+            null
+        }
+        val fwSig = "PULSE_IMU_V1|whoAmI=${status.whoAmI}"
+        val record = ScopedCalibrationRecord(
+            ownerId = ownerId,
+            deviceId = deviceId,
+            firmwareSignature = fwSig,
+            exerciseId = entry.exerciseId,
+            profileId = profile.profileId,
+            profileVersion = profile.profileVersion,
+            placement = profile.placement,
+            mountingOrientation = MountingOrientation.IDENTITY,
+            gyroBiasXDps = baseline?.calibrationState?.gyroBiasXDps ?: 0f,
+            gyroBiasYDps = baseline?.calibrationState?.gyroBiasYDps ?: 0f,
+            gyroBiasZDps = baseline?.calibrationState?.gyroBiasZDps ?: 0f,
+            referenceRollDeg = baseline?.coordinateTransform?.referenceRollDeg ?: 0f,
+            referencePitchDeg = baseline?.coordinateTransform?.referencePitchDeg ?: 0f,
+            confidence = baseline?.report?.confidence ?: 0.90f,
+            calibrationRevision = System.currentTimeMillis(),
+            calibratedAtEpochMs = System.currentTimeMillis(),
+        )
+        calibrationRepository?.saveValidCalibration(record)
+        coordinator.confirmPlacementForCurrentSession(
+            ownerId = ownerId,
+            deviceId = deviceId,
+            profileId = record.profileId,
+            profileVersion = record.profileVersion,
+            placement = record.placement,
+            calibrationRevision = record.calibrationRevision,
+            motionFamily = profile.motionFamily,
+            record = record,
+        )
+        val readiness = coordinator.resolveReadiness(ownerId, entry.exerciseId)
+        physicalReadinessFlow.value = readiness
+        return if (readiness is PhysicalReadinessResult.Ready) {
+            SensorPrepResult.Ready
+        } else {
+            SensorPrepResult.Unavailable("Sensor is not ready for auto-tracking. You can continue manually.")
+        }
     }
 
     /**

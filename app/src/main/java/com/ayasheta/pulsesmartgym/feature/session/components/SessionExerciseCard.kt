@@ -130,7 +130,7 @@ fun SessionExerciseCard(
                 SessionSetRow(
                     row = setRow,
                     preferredWeightUnit = preferredWeightUnit,
-                    enabled = actionsEnabled,
+                    enabled = actionsEnabled && !setRow.isLocked,
                     onActionClick = { onSetActionClick(exercise.sessionExerciseId, setRow.setIndex) },
                 )
             }

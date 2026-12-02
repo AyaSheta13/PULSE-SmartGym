@@ -63,7 +63,6 @@ fun SetExecutionScreen(
     onSetFinished: (sessionId: String, hasRestStarted: Boolean, nextTarget: SessionSetTarget?, restErrorMessage: String?) -> Unit,
     onSessionCompleted: (String) -> Unit,
     onSessionEndedEarly: (String) -> Unit,
-    onOpenCalibrationClick: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -141,7 +140,13 @@ fun SetExecutionScreen(
         onRetryTrackingAfterPause = viewModel::retryTrackingAfterPause,
         onContinueManually = viewModel::continueManually,
         onConfirmSaveRetainedReps = viewModel::confirmSaveRetainedReps,
-        onOpenCalibrationClick = onOpenCalibrationClick,
+        onSetupTestRepClick = viewModel::startExerciseSetupTestRep,
+        onSetupSkipAndStartClick = viewModel::skipExerciseSetupAndStartSet,
+        onSetupSimulateTestRepClick = viewModel::simulateExerciseSetupTestRep,
+        onSetupRetryTestClick = viewModel::retryExerciseSetupTestRep,
+        onSetupStartSetAfterTestClick = viewModel::startSetAfterExerciseSetupTest,
+        onSetupContinueManuallyClick = viewModel::continueManuallyFromExerciseSetup,
+        onSetupDismiss = viewModel::dismissExerciseSetupSheet,
         onRequestEndEarly = viewModel::requestEndEarly,
         onDismissEndEarly = viewModel::dismissEndEarly,
         onConfirmEndEarly = viewModel::confirmEndEarly,
@@ -167,7 +172,13 @@ fun SetExecutionScreenContent(
     onRetryTrackingAfterPause: () -> Unit = {},
     onContinueManually: () -> Unit = {},
     onConfirmSaveRetainedReps: () -> Unit = {},
-    onOpenCalibrationClick: (String) -> Unit = {},
+    onSetupTestRepClick: () -> Unit = {},
+    onSetupSkipAndStartClick: () -> Unit = {},
+    onSetupSimulateTestRepClick: () -> Unit = {},
+    onSetupRetryTestClick: () -> Unit = {},
+    onSetupStartSetAfterTestClick: () -> Unit = {},
+    onSetupContinueManuallyClick: () -> Unit = {},
+    onSetupDismiss: () -> Unit = {},
     onRequestEndEarly: () -> Unit = {},
     onDismissEndEarly: () -> Unit = {},
     onConfirmEndEarly: () -> Unit = {},
@@ -302,21 +313,6 @@ fun SetExecutionScreenContent(
                                     ),
                                     modifier = Modifier.weight(1f),
                                 )
-                                uiState.needsCalibrationForExerciseId?.let { calExId ->
-                                    BasicText(
-                                        text = "Calibrate",
-                                        style = PulseTheme.typography.label.copy(
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = PulseTheme.color.primary,
-                                        ),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable { onOpenCalibrationClick(calExId) }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                                            .testTag("button_set_calibrate_imu"),
-                                    )
-                                }
                             }
                         }
 
@@ -412,16 +408,6 @@ fun SetExecutionScreenContent(
                                             .weight(1f)
                                             .testTag("button_retry_tracking_after_pause"),
                                     )
-                                    val calExId = uiState.needsCalibrationForExerciseId
-                                    if (calExId != null) {
-                                        SimActionChip(
-                                            label = "Recalibrate",
-                                            onClick = { if (recoveryEnabled) onOpenCalibrationClick(calExId) },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .testTag("button_recalibrate_after_pause"),
-                                        )
-                                    }
                                     SimActionChip(
                                         label = "Continue Manually",
                                         onClick = { if (recoveryEnabled) onContinueManually() },
@@ -565,6 +551,17 @@ fun SetExecutionScreenContent(
                 onKeepWorkingOut = onDismissEndEarly,
                 onEndWorkout = onConfirmEndEarly,
                 inWindow = renderInWindow,
+            )
+
+            ExerciseSetupBottomSheet(
+                state = uiState.exerciseSetupSheet,
+                onTestRepClick = onSetupTestRepClick,
+                onSkipAndStartClick = onSetupSkipAndStartClick,
+                onSimulateTestRepClick = onSetupSimulateTestRepClick,
+                onRetryTestClick = onSetupRetryTestClick,
+                onStartSetAfterTestClick = onSetupStartSetAfterTestClick,
+                onContinueManuallyClick = onSetupContinueManuallyClick,
+                onDismiss = onSetupDismiss,
             )
         }
     }

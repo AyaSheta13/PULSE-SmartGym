@@ -374,7 +374,7 @@ class WorkoutSessionViewModel(
             .firstOrNull { it.sessionExerciseId == sessionExerciseId }
             ?.sets
             ?.firstOrNull { it.setIndex == setIndex }
-        if (targetRow == null || targetRow.performed != null) return
+        if (targetRow == null || targetRow.performed != null || targetRow.isLocked) return
 
         if (active.restTimer == null) {
             _events.tryEmit(WorkoutSessionEvent.NavigateToNextSet(active.sessionId, sessionExerciseId, setIndex))
@@ -427,6 +427,7 @@ class WorkoutSessionViewModel(
         if (isSavingSetFlow.value || isCompletingFlow.value || isEndingEarlyFlow.value) return
         val exercise = active.exercises.firstOrNull { it.sessionExerciseId == sessionExerciseId } ?: return
         val row = exercise.sets.firstOrNull { it.setIndex == setIndex } ?: return
+        if (row.isLocked) return
         val performed = row.performed
         manualEntryErrorFlow.value = null
         actionErrorFlow.value = null

@@ -45,11 +45,12 @@ fun SessionSetRow(
     val performed = row.performed
     if (performed == null) {
         val targetLoadText = SessionUiMapper.formatWeightLoad(row.targetLoad, preferredWeightUnit)
+        val rowEnabled = enabled && !row.isLocked
         Row(
             modifier = modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFFFAF8F7))
+                .background(if (row.isLocked) Color(0xFFF3F0EC) else Color(0xFFFAF8F7))
                 .border(BorderStroke(1.dp, Color(0xFFECE8E3)), RoundedCornerShape(12.dp))
                 .padding(horizontal = 12.dp, vertical = 10.dp)
                 .testTag("session_set_row_${row.sessionExerciseId}_${row.setIndex}"),
@@ -72,7 +73,7 @@ fun SessionSetRow(
                     style = PulseTheme.typography.contentPrimary.copy(
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
-                        color = WorkoutPalette.TextPrimary,
+                        color = if (row.isLocked) Color(0xFF9E9892) else WorkoutPalette.TextPrimary,
                     ),
                 )
                 BasicText(
@@ -84,7 +85,7 @@ fun SessionSetRow(
                     style = PulseTheme.typography.contentPrimary.copy(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
-                        color = Color(0xFF7A7570),
+                        color = if (row.isLocked) Color(0xFFA9A39D) else Color(0xFF7A7570),
                     ),
                 )
             }
@@ -93,8 +94,8 @@ fun SessionSetRow(
                     .widthIn(min = 68.dp)
                     .height(34.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(WorkoutPalette.PrimaryCoral)
-                    .clickable(enabled = enabled, onClick = onActionClick)
+                    .background(if (row.isLocked) Color(0xFFE5DFD9) else WorkoutPalette.PrimaryCoral)
+                    .clickable(enabled = rowEnabled, onClick = onActionClick)
                     .padding(horizontal = 16.dp)
                     .testTag("session_set_start_${row.sessionExerciseId}_${row.setIndex}"),
                 contentAlignment = Alignment.Center,
@@ -104,7 +105,7 @@ fun SessionSetRow(
                     style = PulseTheme.typography.ctaPrimary.copy(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = if (row.isLocked) Color(0xFF8C857E) else Color.White,
                     ),
                 )
             }

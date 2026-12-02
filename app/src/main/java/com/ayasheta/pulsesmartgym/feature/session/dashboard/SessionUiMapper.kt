@@ -88,6 +88,7 @@ object SessionUiMapper {
         val exerciseModels = orderedExercises.map { exercise ->
             val performedBySetIndex = exercise.performedSets.associateBy { it.setIndex }
             val orderedPlanned = exercise.plannedSets.sortedBy { it.setIndex }
+            val firstPendingSetIndex = orderedPlanned.firstOrNull { performedBySetIndex[it.setIndex] == null }?.setIndex
             val rows = orderedPlanned.map { planned ->
                 val performed = performedBySetIndex[planned.setIndex]?.let { rec ->
                     PerformedSetUiModel(
@@ -98,6 +99,7 @@ object SessionUiMapper {
                         hasDetailedMeasurements = rec.repRecords.isNotEmpty(),
                     )
                 }
+                val isLocked = performed == null && firstPendingSetIndex != null && planned.setIndex != firstPendingSetIndex
                 SessionSetRowUiModel(
                     sessionExerciseId = exercise.id,
                     setIndex = planned.setIndex,
@@ -105,6 +107,7 @@ object SessionUiMapper {
                     targetLoad = planned.targetLoad,
                     targetRestSeconds = planned.targetRestSeconds,
                     performed = performed,
+                    isLocked = isLocked,
                 )
             }
             val exPlanned = rows.size

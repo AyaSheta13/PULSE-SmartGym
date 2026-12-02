@@ -55,8 +55,6 @@ import com.ayasheta.pulsesmartgym.core.model.device.DeviceProviderType
 import com.ayasheta.pulsesmartgym.core.model.device.ExecutionEnvironmentKind
 import com.ayasheta.pulsesmartgym.core.model.profile.AuthState
 import com.ayasheta.pulsesmartgym.feature.device.DeviceViewModel
-import com.ayasheta.pulsesmartgym.feature.device.calibration.CalibrationWorkflowScreen
-import com.ayasheta.pulsesmartgym.feature.device.calibration.CalibrationWorkflowViewModel
 import com.ayasheta.pulsesmartgym.feature.device.center.MyDeviceScreen
 import com.ayasheta.pulsesmartgym.feature.device.diagnostics.HardwareDiagnosticsScreen
 import com.ayasheta.pulsesmartgym.feature.device.discovery.DeviceDiscoveryScreen
@@ -121,7 +119,6 @@ import com.ayasheta.pulsesmartgym.navigation.route.EditProfile
 import com.ayasheta.pulsesmartgym.navigation.route.EditWorkoutPlan
 import com.ayasheta.pulsesmartgym.navigation.route.ExerciseDetails
 import com.ayasheta.pulsesmartgym.navigation.route.ExercisePicker
-import com.ayasheta.pulsesmartgym.navigation.route.CalibrationWorkflow
 import com.ayasheta.pulsesmartgym.navigation.route.ForgotPassword
 import com.ayasheta.pulsesmartgym.navigation.route.HardwareDiagnostics
 import com.ayasheta.pulsesmartgym.navigation.route.HistoryTab
@@ -590,7 +587,6 @@ fun rememberPulseEntryProvider(
 
     // --- Workout Execution & Summaries (P7) ---
     var pendingSessionError by rememberSaveable { mutableStateOf<String?>(null) }
-    var activeCalibrationOutcome by rememberSaveable { mutableStateOf<String?>(null) }
 
     entry<WorkoutSession> { key ->
         DemoEnvironmentGate(
@@ -720,26 +716,9 @@ fun rememberPulseEntryProvider(
                     simulatedBleTransport = dataContainer.simulatedBleTransport,
                 )
             }
-            androidx.compose.runtime.LaunchedEffect(activeCalibrationOutcome) {
-                val res = activeCalibrationOutcome ?: return@LaunchedEffect
-                activeCalibrationOutcome = null
-                when (res) {
-                    "success" -> viewModel.onReturnedFromCalibration()
-                    "manual" -> viewModel.switchToManualFromSetup()
-                }
-            }
             com.ayasheta.pulsesmartgym.feature.session.execution.SetExecutionScreen(
                 viewModel = viewModel,
                 onBackClick = { navigator.navigateBack() },
-                onOpenCalibrationClick = { sourceExerciseId ->
-                    navigator.navigate(
-                        CalibrationWorkflow(
-                            initialExerciseId = sourceExerciseId,
-                            returnToActiveSet = true,
-                            environment = key.environment,
-                        ),
-                    )
-                },
                 onSetFinished = { sessionId, _, nextTarget, restErrorMessage ->
                     if (restErrorMessage != null) {
                         pendingSessionError = restErrorMessage
@@ -995,58 +974,6 @@ fun rememberPulseEntryProvider(
             },
             showDeveloperDiagnostics = false,
             onOpenDeveloperDiagnostics = { navigator.navigate(HardwareDiagnostics) },
-            onOpenCalibrationWorkflow = {
-                val env = if (deviceUiState.activeProviderType == DeviceProviderType.SIMULATED &&
-                    envState is ExecutionEnvironmentState.DemoReady
-                ) {
-                    ExecutionEnvironmentKind.DEMO
-                } else {
-                    ExecutionEnvironmentKind.GENUINE
-                }
-                navigator.navigate(CalibrationWorkflow(environment = env))
-            },
-        )
-    }
-
-    entry<CalibrationWorkflow> { key ->
-        val effectiveAuthRepo = if (key.environment == ExecutionEnvironmentKind.DEMO &&
-            envState is ExecutionEnvironmentState.DemoReady
-        ) {
-            (envState as ExecutionEnvironmentState.DemoReady).isolatedContainer.container.authRepository
-        } else {
-            dataContainer.authRepository
-        }
-        val calVm: CalibrationWorkflowViewModel = viewModel(
-            key = "cal_${key.environment.name}_${key.initialExerciseId ?: "default"}",
-        ) {
-            CalibrationWorkflowViewModel(
-                deviceRepository = dataContainer.deviceRepository,
-                calibrationRepository = dataContainer.calibrationRepository,
-                authRepository = effectiveAuthRepo,
-                initialExerciseId = key.initialExerciseId,
-                physicalMeasurementCoordinator = dataContainer.physicalMeasurementCoordinator,
-                lockExerciseSelection = key.returnToActiveSet,
-                simulatedBleTransport = dataContainer.simulatedBleTransport,
-            )
-        }
-        CalibrationWorkflowScreen(
-            viewModel = calVm,
-            onBackClick = { navigator.navigateBack() },
-            onContinueManualWorkout = {
-                if (key.returnToActiveSet) {
-                    activeCalibrationOutcome = "manual"
-                }
-                navigator.navigateBack()
-            },
-            onStartWorkoutClick = {
-                if (key.returnToActiveSet) {
-                    activeCalibrationOutcome = "success"
-                }
-                navigator.navigateBack()
-                if (!key.returnToActiveSet) {
-                    navigator.selectTab(PulseTab.WORKOUTS)
-                }
-            },
         )
     }
 
