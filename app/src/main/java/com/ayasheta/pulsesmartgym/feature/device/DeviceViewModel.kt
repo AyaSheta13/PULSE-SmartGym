@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ayasheta.pulsesmartgym.core.data.device.DeviceSimulationScenario
 import com.ayasheta.pulsesmartgym.core.data.device.FakeDeviceDataSource
+import com.ayasheta.pulsesmartgym.core.data.device.ble.SimulatedBleTransport
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceConnectionState
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceDescriptor
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceLinkState
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -50,7 +52,13 @@ class DeviceViewModel(
     private val authRepository: AuthRepository,
     private val deviceRepository: DeviceRepository,
     private val fakeDeviceDataSource: FakeDeviceDataSource? = null,
+    private val simulatedBleTransport: SimulatedBleTransport? = null,
 ) : ViewModel() {
+
+    private fun setSimulatedScenario(scenario: DeviceSimulationScenario) {
+        fakeDeviceDataSource?.setScenario(scenario)
+        simulatedBleTransport?.setScenario(scenario)
+    }
 
     private val bluetoothReadinessFlow = MutableStateFlow(BluetoothReadinessState.READY)
     private val showTroubleshootingFlow = MutableStateFlow(false)
@@ -69,6 +77,30 @@ class DeviceViewModel(
         }
     }
 
+    private val coarseDiagnosticsFlow = deviceRepository.diagnostics.distinctUntilChanged { old, new ->
+        old.dataOrigin == new.dataOrigin &&
+            old.providerType == new.providerType &&
+            old.connectionState == new.connectionState &&
+            old.streamState == new.streamState &&
+            old.calibrationPhase == new.calibrationPhase &&
+            old.initialStatusValidated == new.initialStatusValidated &&
+            old.imuHealthy == new.imuHealthy &&
+            old.isCalibrated == new.isCalibrated &&
+            (old.latestImuSample != null) == (new.latestImuSample != null) &&
+            old.lastError == new.lastError &&
+            old.serviceDiscoveryStatus == new.serviceDiscoveryStatus &&
+            old.notificationSubscriptionStatus == new.notificationSubscriptionStatus
+    }
+
+    private val coarseDeviceStatusFlow = deviceRepository.deviceStatus.distinctUntilChanged { old, new ->
+        old?.imuOk == new?.imuOk &&
+            old?.gyroCal == new?.gyroCal &&
+            old?.calibrating == new?.calibrating &&
+            old?.calMotionErr == new?.calMotionErr &&
+            old?.streaming == new?.streaming &&
+            old?.rawMode == new?.rawMode
+    }
+
     val uiState: StateFlow<DeviceUiState> = combine(
         deviceRepository.linkState,
         deviceRepository.discoveredDevices,
@@ -77,8 +109,8 @@ class DeviceViewModel(
         combine(
             bluetoothReadinessFlow,
             showTroubleshootingFlow,
-            deviceRepository.diagnostics,
-            deviceRepository.deviceStatus,
+            coarseDiagnosticsFlow,
+            coarseDeviceStatusFlow,
         ) { r, t, diag, status -> QuadState(r, t, diag, status) },
     ) { link, devices, provider, isDemo, extra ->
         val readiness = extra.readiness
@@ -92,13 +124,13 @@ class DeviceViewModel(
             provider == DeviceProviderType.REAL_BLE &&
                 readiness != BluetoothReadinessState.READY ->
                 DiscoveryScreenStage.PERMISSION_OR_BLUETOOTH_BLOCKED
-            link.phase == DeviceConnectionState.SCANNING -> DiscoveryScreenStage.SEARCHING
             link.phase == DeviceConnectionState.CONNECTING -> DiscoveryScreenStage.CONNECTING
             link.phase == DeviceConnectionState.CONNECTION_LOST -> DiscoveryScreenStage.CONNECTION_LOST
             link.phase == DeviceConnectionState.FAILED -> DiscoveryScreenStage.CONNECTION_FAILED
             link.phase == DeviceConnectionState.CONNECTED -> DiscoveryScreenStage.CONNECTED_SUCCESS
-            link.hasSearched && devices.isEmpty() -> DiscoveryScreenStage.NO_DEVICES
             devices.isNotEmpty() -> DiscoveryScreenStage.AVAILABLE_DEVICES
+            link.phase == DeviceConnectionState.SCANNING -> DiscoveryScreenStage.SEARCHING
+            link.hasSearched && devices.isEmpty() -> DiscoveryScreenStage.NO_DEVICES
             else -> DiscoveryScreenStage.SEARCHING
         }
         DeviceUiState(
@@ -128,7 +160,7 @@ class DeviceViewModel(
     fun selectProvider(providerType: DeviceProviderType) {
         deviceRepository.selectProvider(providerType)
         if (providerType == DeviceProviderType.SIMULATED) {
-            fakeDeviceDataSource?.setScenario(DeviceSimulationScenario.DEFAULT_AVAILABLE)
+            setSimulatedScenario(DeviceSimulationScenario.DEFAULT_AVAILABLE)
         }
     }
 
@@ -144,7 +176,7 @@ class DeviceViewModel(
             return
         }
         if (deviceRepository.activeProviderType.value == DeviceProviderType.SIMULATED) {
-            fakeDeviceDataSource?.setScenario(
+            setSimulatedScenario(
                 if (simulateNoDevices) {
                     DeviceSimulationScenario.NO_DEVICES
                 } else {
@@ -154,14 +186,30 @@ class DeviceViewModel(
         }
         viewModelScope.launch {
             deviceRepository.startScan()
+            if (simulateNoDevices &&
+                deviceRepository.activeProviderType.value == DeviceProviderType.SIMULATED
+            ) {
+                kotlinx.coroutines.delay(650L)
+                if (deviceRepository.linkState.value.phase == DeviceConnectionState.SCANNING &&
+                    deviceRepository.discoveredDevices.value.isEmpty()
+                ) {
+                    deviceRepository.stopScan()
+                }
+            }
         }
     }
 
     fun simulateNoDevicesFound() {
         viewModelScope.launch {
             deviceRepository.stopScan()
-            fakeDeviceDataSource?.setScenario(DeviceSimulationScenario.NO_DEVICES)
+            setSimulatedScenario(DeviceSimulationScenario.NO_DEVICES)
             deviceRepository.startScan()
+            kotlinx.coroutines.delay(650L)
+            if (deviceRepository.linkState.value.phase == DeviceConnectionState.SCANNING &&
+                deviceRepository.discoveredDevices.value.isEmpty()
+            ) {
+                deviceRepository.stopScan()
+            }
         }
     }
 
@@ -173,7 +221,7 @@ class DeviceViewModel(
 
     fun connect(deviceId: String, simulateTimeout: Boolean = false) {
         if (deviceRepository.activeProviderType.value == DeviceProviderType.SIMULATED) {
-            fakeDeviceDataSource?.setScenario(
+            setSimulatedScenario(
                 if (simulateTimeout) {
                     DeviceSimulationScenario.CONNECTION_TIMEOUT
                 } else {
@@ -191,7 +239,7 @@ class DeviceViewModel(
         val targetId = uiState.value.linkState.selectedDevice?.id ?: return
         viewModelScope.launch {
             deviceRepository.cancelConnection()
-            fakeDeviceDataSource?.setScenario(DeviceSimulationScenario.CONNECTION_TIMEOUT)
+            setSimulatedScenario(DeviceSimulationScenario.CONNECTION_TIMEOUT)
             deviceRepository.connect(targetId)
         }
     }
@@ -204,7 +252,7 @@ class DeviceViewModel(
 
     fun retryConnection() {
         val targetId = uiState.value.linkState.selectedDevice?.id ?: return
-        fakeDeviceDataSource?.setScenario(DeviceSimulationScenario.DEFAULT_AVAILABLE)
+        setSimulatedScenario(DeviceSimulationScenario.DEFAULT_AVAILABLE)
         viewModelScope.launch {
             deviceRepository.connect(targetId)
         }

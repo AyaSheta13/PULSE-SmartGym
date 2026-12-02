@@ -356,39 +356,37 @@ fun MyDeviceScreenContent(
                     }
                 }
 
-                if (!link.isSimulated) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White)
-                            .border(BorderStroke(1.dp, Color(0xFFE5DFD9)), RoundedCornerShape(14.dp))
-                            .clickable(onClick = onOpenCalibrationWorkflow)
-                            .padding(horizontal = 16.dp, vertical = 14.dp)
-                            .testTag("button_open_calibration_workflow"),
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White)
+                        .border(BorderStroke(1.dp, Color(0xFFE5DFD9)), RoundedCornerShape(14.dp))
+                        .clickable(onClick = onOpenCalibrationWorkflow)
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("button_open_calibration_workflow"),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            BasicText(
-                                text = "Sensor Calibration",
-                                style = PulseTheme.typography.label.copy(
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = WorkoutPalette.TextPrimary,
-                                ),
-                            )
-                            BasicText(
-                                text = "Setup →",
-                                style = PulseTheme.typography.label.copy(
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = WorkoutPalette.PrimaryCoral,
-                                ),
-                            )
-                        }
+                        BasicText(
+                            text = "Sensor Calibration",
+                            style = PulseTheme.typography.label.copy(
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = WorkoutPalette.TextPrimary,
+                            ),
+                        )
+                        BasicText(
+                            text = "Setup →",
+                            style = PulseTheme.typography.label.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = WorkoutPalette.PrimaryCoral,
+                            ),
+                        )
                     }
                 }
 

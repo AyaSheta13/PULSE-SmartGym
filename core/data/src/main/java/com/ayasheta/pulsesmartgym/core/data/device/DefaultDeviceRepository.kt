@@ -1,5 +1,6 @@
 package com.ayasheta.pulsesmartgym.core.data.device
 
+import com.ayasheta.pulsesmartgym.core.data.device.ble.SimulatedBleTransport
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceDataSource
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceDescriptor
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceEvent
@@ -32,6 +33,8 @@ class DefaultDeviceRepository(
     val fakeDataSource: FakeDeviceDataSource = FakeDeviceDataSource(),
     val realBleDataSource: RealBleDeviceDataSource = RealBleDeviceDataSource(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    val simulatedBleTransport: SimulatedBleTransport? = null,
+    val simulatedBleDataSource: RealBleDeviceDataSource? = null,
 ) : DeviceRepository {
 
     private val _activeProviderType = MutableStateFlow(DeviceProviderType.SIMULATED)
@@ -40,15 +43,17 @@ class DefaultDeviceRepository(
     private val _isDemoSessionActive = MutableStateFlow(false)
     override val isDemoSessionActive: StateFlow<Boolean> = _isDemoSessionActive.asStateFlow()
 
+    private fun simulatedSource(): DeviceDataSource = simulatedBleDataSource ?: fakeDataSource
+
     private fun currentSource(type: DeviceProviderType = _activeProviderType.value): DeviceDataSource =
         when (type) {
-            DeviceProviderType.SIMULATED -> fakeDataSource
+            DeviceProviderType.SIMULATED -> simulatedSource()
             DeviceProviderType.REAL_BLE -> realBleDataSource
         }
 
     override val linkState: StateFlow<DeviceLinkState> = _activeProviderType
         .flatMapLatest { currentSource(it).connectionState }
-        .stateIn(scope, SharingStarted.Eagerly, fakeDataSource.connectionState.value)
+        .stateIn(scope, SharingStarted.Eagerly, simulatedSource().connectionState.value)
 
     override val discoveredDevices: StateFlow<List<DeviceDescriptor>> = _activeProviderType
         .flatMapLatest { currentSource(it).discoveredDevices }
@@ -61,7 +66,7 @@ class DefaultDeviceRepository(
         .flatMapLatest { provider ->
             when (provider) {
                 DeviceProviderType.REAL_BLE -> realBleDataSource.imuSamples
-                DeviceProviderType.SIMULATED -> emptyFlow()
+                DeviceProviderType.SIMULATED -> simulatedBleDataSource?.imuSamples ?: emptyFlow()
             }
         }
 
@@ -69,30 +74,42 @@ class DefaultDeviceRepository(
         .flatMapLatest { provider ->
             when (provider) {
                 DeviceProviderType.REAL_BLE -> realBleDataSource.measurementInputs
-                DeviceProviderType.SIMULATED -> emptyFlow()
+                DeviceProviderType.SIMULATED -> simulatedBleDataSource?.measurementInputs ?: emptyFlow()
             }
         }
 
-    override val deviceStatus: StateFlow<ImuDeviceStatus?> = realBleDataSource.deviceStatus
+    override val deviceStatus: StateFlow<ImuDeviceStatus?> = _activeProviderType
+        .flatMapLatest { provider ->
+            when (provider) {
+                DeviceProviderType.REAL_BLE -> realBleDataSource.deviceStatus
+                DeviceProviderType.SIMULATED -> simulatedBleDataSource?.deviceStatus ?: MutableStateFlow(null)
+            }
+        }
+        .stateIn(scope, SharingStarted.Eagerly, null)
 
     override val diagnostics: StateFlow<HardwareDiagnosticsSnapshot> = combine(
         _activeProviderType,
         realBleDataSource.diagnostics,
+        simulatedBleDataSource?.diagnostics ?: MutableStateFlow(realBleDataSource.diagnostics.value),
         fakeDataSource.connectionState,
-    ) { provider, realDiag, fakeLink ->
+    ) { provider, realDiag, simDiag, fakeLink ->
         when (provider) {
             DeviceProviderType.REAL_BLE -> realDiag
-            DeviceProviderType.SIMULATED -> HardwareDiagnosticsSnapshot(
-                dataOrigin = HardwareDataOrigin.SIMULATED,
-                providerType = DeviceProviderType.SIMULATED,
-                connectionState = fakeLink.phase,
-                deviceName = fakeLink.selectedDevice?.name,
-                deviceAddress = fakeLink.selectedDevice?.id,
-                protocolConfirmed = false,
-                serviceDiscoveryStatus = "Simulated Provider (not physical BLE)",
-                notificationSubscriptionStatus = if (fakeLink.isConnected) "Simulated Stream Active" else "Inactive",
-                lastError = fakeLink.failureReason,
-            )
+            DeviceProviderType.SIMULATED -> if (simulatedBleDataSource != null) {
+                simDiag
+            } else {
+                HardwareDiagnosticsSnapshot(
+                    dataOrigin = HardwareDataOrigin.SIMULATED,
+                    providerType = DeviceProviderType.SIMULATED,
+                    connectionState = fakeLink.phase,
+                    deviceName = fakeLink.selectedDevice?.name,
+                    deviceAddress = fakeLink.selectedDevice?.id,
+                    protocolConfirmed = false,
+                    serviceDiscoveryStatus = "Simulated Provider (not physical BLE)",
+                    notificationSubscriptionStatus = if (fakeLink.isConnected) "Simulated Stream Active" else "Inactive",
+                    lastError = fakeLink.failureReason,
+                )
+            }
         }
     }.stateIn(scope, SharingStarted.Eagerly, realBleDataSource.diagnostics.value)
 
@@ -120,10 +137,11 @@ class DefaultDeviceRepository(
     override suspend fun sendCommand(command: PulseImuCommand): DeviceOperationResult =
         when (_activeProviderType.value) {
             DeviceProviderType.REAL_BLE -> realBleDataSource.sendCommand(command)
-            DeviceProviderType.SIMULATED -> DeviceOperationResult.Failure(
-                error = DeviceOperationError.INVALID_STATE,
-                message = "Firmware commands are only supported on physical BLE devices.",
-            )
+            DeviceProviderType.SIMULATED -> simulatedBleDataSource?.sendCommand(command)
+                ?: DeviceOperationResult.Failure(
+                    error = DeviceOperationError.INVALID_STATE,
+                    message = "Firmware commands are only supported on physical BLE devices.",
+                )
         }
 
     override fun setDemoSessionActive(active: Boolean) {
@@ -132,11 +150,13 @@ class DefaultDeviceRepository(
 
     override fun setActiveTrackingWindow(trackingWindowId: String) {
         realBleDataSource.setActiveTrackingWindow(trackingWindowId)
+        simulatedBleDataSource?.setActiveTrackingWindow(trackingWindowId)
     }
 
     override fun onOwnerChanged() {
         _isDemoSessionActive.value = false
         fakeDataSource.resetToDisconnected()
+        simulatedBleDataSource?.resetToDisconnected()
         realBleDataSource.resetToDisconnected()
     }
 }

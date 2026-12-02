@@ -76,6 +76,7 @@ class RealBleDeviceDataSource(
     private val timeProviderMs: () -> Long = { System.currentTimeMillis() },
     private val monotonicTimeNs: () -> Long = { System.nanoTime() },
     private val allowZeroTokenCompatibility: Boolean = true,
+    override val providerType: DeviceProviderType = DeviceProviderType.REAL_BLE,
 ) : DeviceDataSource {
 
     private data class QueuedNotification(
@@ -95,7 +96,11 @@ class RealBleDeviceDataSource(
         val deferred: CompletableDeferred<Boolean> = CompletableDeferred(),
     )
 
-    override val providerType: DeviceProviderType = DeviceProviderType.REAL_BLE
+    private val isSimulatedProvider: Boolean
+        get() = providerType == DeviceProviderType.SIMULATED
+
+    private val liveDataOrigin: HardwareDataOrigin
+        get() = if (isSimulatedProvider) HardwareDataOrigin.SIMULATED else HardwareDataOrigin.REAL_BLE
 
     @Volatile
     private var protocolConfig: BleProtocolConfig = initialConfig
@@ -157,8 +162,8 @@ class RealBleDeviceDataSource(
     private val _connectionState = MutableStateFlow(
         DeviceLinkState(
             phase = DeviceConnectionState.DISCONNECTED,
-            providerType = DeviceProviderType.REAL_BLE,
-            isTelemetrySimulated = false,
+            providerType = providerType,
+            isTelemetrySimulated = isSimulatedProvider,
         ),
     )
     override val connectionState: StateFlow<DeviceLinkState> = _connectionState.asStateFlow()
@@ -192,7 +197,8 @@ class RealBleDeviceDataSource(
     val deviceStatus: StateFlow<ImuDeviceStatus?> = _deviceStatus.asStateFlow()
 
     private var internalDiag = HardwareDiagnosticsSnapshot(
-        providerType = DeviceProviderType.REAL_BLE,
+        dataOrigin = liveDataOrigin,
+        providerType = providerType,
         protocolConfirmed = initialConfig.isProtocolConfirmed,
         requestedMtu = initialConfig.requestedMtu,
         measurementUnits = if (initialConfig.protocolFamily == BleProtocolFamily.PULSE_IMU_V1) {
@@ -684,7 +690,7 @@ class RealBleDeviceDataSource(
         )
         updateDiagnostics(force = true) {
             it.copy(
-                dataOrigin = HardwareDataOrigin.REAL_BLE,
+                dataOrigin = liveDataOrigin,
                 connectionState = DeviceConnectionState.SCANNING,
                 streamState = ImuStreamState.SCANNING,
                 protocolConfirmed = true,
@@ -788,11 +794,11 @@ class RealBleDeviceDataSource(
 
         val selected = _discoveredDevices.value.firstOrNull { it.id == deviceId } ?: DeviceDescriptor(
             id = deviceId,
-            name = BleProtocolConfig.PULSE_IMU_DEVICE_NAME,
-            profileLabel = "BLE GATT",
+            name = if (isSimulatedProvider && deviceId == "sim_pulse_001") "PULSE-001" else BleProtocolConfig.PULSE_IMU_DEVICE_NAME,
+            profileLabel = if (isSimulatedProvider) "Simulated BLE IMU" else "BLE GATT",
             signalLabel = "Connecting",
-            providerType = DeviceProviderType.REAL_BLE,
-            isSimulated = false,
+            providerType = providerType,
+            isSimulated = isSimulatedProvider,
             capabilities = defaultBleCapabilities(protocolConfig.protocolFamily),
         )
         _connectionState.value = _connectionState.value.copy(
@@ -805,7 +811,7 @@ class RealBleDeviceDataSource(
         )
         updateDiagnostics(force = true) {
             it.copy(
-                dataOrigin = HardwareDataOrigin.REAL_BLE,
+                dataOrigin = liveDataOrigin,
                 connectionState = DeviceConnectionState.CONNECTING,
                 streamState = ImuStreamState.CONNECTING,
                 deviceName = selected.name,
@@ -935,8 +941,8 @@ class RealBleDeviceDataSource(
         _discoveredDevices.value = emptyList()
         _connectionState.value = DeviceLinkState(
             phase = DeviceConnectionState.DISCONNECTED,
-            providerType = DeviceProviderType.REAL_BLE,
-            isTelemetrySimulated = false,
+            providerType = providerType,
+            isTelemetrySimulated = isSimulatedProvider,
         )
         updateDiagnostics(force = true) {
             it.copy(
@@ -1238,7 +1244,7 @@ class RealBleDeviceDataSource(
         )
         updateDiagnostics(force = true) {
             it.copy(
-                dataOrigin = HardwareDataOrigin.REAL_BLE,
+                dataOrigin = liveDataOrigin,
                 connectionState = DeviceConnectionState.CONNECTED,
                 streamState = if (isPulseImu) ImuStreamState.INITIAL_STATUS_PENDING else ImuStreamState.SUBSCRIBED,
                 isCalibrated = calibrated,
@@ -1292,7 +1298,7 @@ class RealBleDeviceDataSource(
         if (protocolConfig.protocolFamily == BleProtocolFamily.PULSE_IMU_V1) {
             processPulseImuPayload(item)
         } else {
-            processLegacyPayload(item.payload, HardwareDataOrigin.REAL_BLE, emitEvents = true, nowMs = item.receivedAtMs)
+            processLegacyPayload(item.payload, liveDataOrigin, emitEvents = true, nowMs = item.receivedAtMs)
         }
     }
 
@@ -1331,7 +1337,7 @@ class RealBleDeviceDataSource(
                     }
                     updateDiagnostics(force = false) { cur ->
                         cur.copy(
-                            dataOrigin = HardwareDataOrigin.REAL_BLE,
+                            dataOrigin = liveDataOrigin,
                             incomingPacketCount = newIncoming,
                             decodedSampleCount = cur.decodedSampleCount + decoded.sampleCount,
                             rejectedPacketCount = cur.rejectedPacketCount + 1L,
@@ -1367,7 +1373,7 @@ class RealBleDeviceDataSource(
                     unwrappedTimestampsUs = track.unwrappedTimestampsUs,
                     rawMode = rawMode,
                     conservativeTransition = track.conservativeTransition,
-                    origin = HardwareDataOrigin.REAL_BLE,
+                    origin = liveDataOrigin,
                     discontinuityBefore = track.discontinuityBefore,
                 )
 
@@ -1436,7 +1442,7 @@ class RealBleDeviceDataSource(
                 val isFirstSample = internalDiag.latestImuSample == null
                 updateDiagnostics(force = isFirstSample || track.missingPacketGap > 0L) { cur ->
                     cur.copy(
-                        dataOrigin = HardwareDataOrigin.REAL_BLE,
+                        dataOrigin = liveDataOrigin,
                         streamState = nextStreamState,
                         incomingPacketCount = newIncoming,
                         decodedSampleCount = cur.decodedSampleCount + decoded.sampleCount,
@@ -1495,11 +1501,6 @@ class RealBleDeviceDataSource(
                     streamEpoch = streamTracker.streamEpoch,
                 )
 
-                val pending = pendingCommand
-                if (pending != null && pending.connectionGeneration == item.connectionGeneration) {
-                    evaluatePendingCommand(status, isPostIssueStatus = seqObs > pending.statusSeqAtIssue)
-                }
-
                 val calPhase = resolveCalibrationPhase(status, internalDiag.calibrationPhase)
                 val streamState = when {
                     !status.imuOk -> ImuStreamState.FAULT
@@ -1515,7 +1516,7 @@ class RealBleDeviceDataSource(
 
                 updateDiagnostics(force = true) { cur ->
                     cur.copy(
-                        dataOrigin = HardwareDataOrigin.REAL_BLE,
+                        dataOrigin = liveDataOrigin,
                         incomingPacketCount = newIncoming,
                         androidQueueOverflowCount = queueOverflowCounter.get(),
                         packetsPerSecond = pktRate,
@@ -1547,12 +1548,17 @@ class RealBleDeviceDataSource(
                         lastError = if (!status.imuOk) "IMU fault reported in status (I2C errors=${status.i2cErrorCount})" else cur.lastError,
                     )
                 }
+
+                val pending = pendingCommand
+                if (pending != null && pending.connectionGeneration == item.connectionGeneration) {
+                    evaluatePendingCommand(status, isPostIssueStatus = seqObs > pending.statusSeqAtIssue)
+                }
             }
 
             is DecodedPulseImuPacket.UnsupportedCharacteristic -> {
                 updateDiagnostics(force = true) { cur ->
                     cur.copy(
-                        dataOrigin = HardwareDataOrigin.REAL_BLE,
+                        dataOrigin = liveDataOrigin,
                         incomingPacketCount = newIncoming,
                         invalidPacketCount = cur.invalidPacketCount + 1L,
                         rejectedPacketCount = cur.rejectedPacketCount + 1L,
@@ -1578,7 +1584,7 @@ class RealBleDeviceDataSource(
                 )
                 updateDiagnostics(force = true) { cur ->
                     cur.copy(
-                        dataOrigin = HardwareDataOrigin.REAL_BLE,
+                        dataOrigin = liveDataOrigin,
                         incomingPacketCount = newIncoming,
                         invalidPacketCount = cur.invalidPacketCount + 1L,
                         rejectedPacketCount = cur.rejectedPacketCount + 1L,
@@ -1682,7 +1688,7 @@ class RealBleDeviceDataSource(
                 val (dupDelta, dropDelta) = trackLegacySequence(decoded.sequenceNumber)
                 val gen = _connectionState.value.connectionGeneration
                 val windowId = activeTrackingWindowId
-                if (emitEvents && dupDelta == 0L && windowId.isNotBlank() && originKind == HardwareDataOrigin.REAL_BLE) {
+                if (emitEvents && dupDelta == 0L && windowId.isNotBlank() && originKind == liveDataOrigin) {
                     val repEvent = decoded.toDeviceRepEvent(
                         connectionGeneration = gen,
                         trackingWindowId = windowId,

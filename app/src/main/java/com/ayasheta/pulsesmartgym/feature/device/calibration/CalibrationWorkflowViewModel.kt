@@ -22,6 +22,7 @@ import com.ayasheta.pulsesmartgym.core.model.motion.CalibrationWorkflowStage
 import com.ayasheta.pulsesmartgym.core.model.motion.MotionCalibrationState
 import com.ayasheta.pulsesmartgym.core.model.motion.MountingOrientation
 import com.ayasheta.pulsesmartgym.core.model.motion.PhysicalImuExerciseCatalog
+import com.ayasheta.pulsesmartgym.core.data.device.ble.SimulatedBleTransport
 import com.ayasheta.pulsesmartgym.core.model.motion.PhysicalImuExerciseEntry
 import com.ayasheta.pulsesmartgym.core.model.motion.ScopedCalibrationRecord
 import com.ayasheta.pulsesmartgym.core.model.motion.SensorCoordinateTransform
@@ -77,6 +78,7 @@ data class CalibrationWorkflowUiState(
     val motionCheckFailureReason: String? = null,
     val isReadyForMeasurement: Boolean = false,
     val isLockedToWorkoutExercise: Boolean = false,
+    val isSimulatedMode: Boolean = false,
 ) {
     val selectedEntry: PhysicalImuExerciseEntry?
         get() = PhysicalImuExerciseCatalog.findEntry(selectedExerciseId)
@@ -92,6 +94,7 @@ class CalibrationWorkflowViewModel(
     private val maxCaptureTimeoutMs: Long = 15_000L,
     private val physicalMeasurementCoordinator: PhysicalMeasurementCoordinator? = null,
     private val lockExerciseSelection: Boolean = false,
+    private val simulatedBleTransport: SimulatedBleTransport? = null,
 ) : ViewModel() {
 
     private data class FrozenCaptureContext(
@@ -127,7 +130,8 @@ class CalibrationWorkflowViewModel(
             deviceRepository.linkState.collect { link ->
                 val status = deviceRepository.deviceStatus.value
                 val diag = deviceRepository.diagnostics.value
-                val physicalConnected = link.providerType == DeviceProviderType.REAL_BLE &&
+                val physicalConnected = (link.providerType == DeviceProviderType.REAL_BLE ||
+                    link.providerType == DeviceProviderType.SIMULATED) &&
                     link.phase == DeviceConnectionState.CONNECTED
                 val statusOk = status != null
                 val imuOk = status?.imuOk == true
@@ -158,6 +162,7 @@ class CalibrationWorkflowViewModel(
                         readinessError = if (physicalConnected && statusOk && imuOk) null else disconnectError,
                         isCapturingBaseline = if (!physicalConnected || !imuOk) false else cur.isCapturingBaseline,
                         isReadyForMeasurement = stillReady,
+                        isSimulatedMode = link.providerType == DeviceProviderType.SIMULATED,
                     )
                 }
             }
@@ -205,6 +210,12 @@ class CalibrationWorkflowViewModel(
                 }
             }
         }
+    }
+
+    fun simulateMotionCheckRep() {
+        val state = _uiState.value
+        if (!state.isSimulatedMode || state.stage != CalibrationWorkflowStage.MOTION_CHECK) return
+        simulatedBleTransport?.enqueueExerciseRep(state.selectedExerciseId, fullRep = true)
     }
 
     fun selectExercise(exerciseId: String) {

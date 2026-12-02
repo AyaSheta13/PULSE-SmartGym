@@ -51,6 +51,7 @@ import com.ayasheta.pulsesmartgym.core.designsystem.component.generic.PulseTopAp
 import com.ayasheta.pulsesmartgym.core.designsystem.component.progress.PulseLoadingIndicator
 import com.ayasheta.pulsesmartgym.core.designsystem.theme.PulseTheme
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceConnectionState
+import com.ayasheta.pulsesmartgym.core.model.device.DeviceProviderType
 import com.ayasheta.pulsesmartgym.core.model.device.ExecutionEnvironmentKind
 import com.ayasheta.pulsesmartgym.core.model.profile.AuthState
 import com.ayasheta.pulsesmartgym.feature.device.DeviceViewModel
@@ -181,6 +182,7 @@ fun rememberPulseEntryProvider(
             authRepository = dataContainer.authRepository,
             deviceRepository = dataContainer.deviceRepository,
             fakeDeviceDataSource = dataContainer.fakeDeviceDataSource,
+            simulatedBleTransport = dataContainer.simulatedBleTransport,
         )
     }
     val deviceUiState by deviceViewModel.uiState.collectAsStateWithLifecycle()
@@ -715,6 +717,7 @@ fun rememberPulseEntryProvider(
                     executionEnvironment = key.environment,
                     physicalMeasurementCoordinator = dataContainer.physicalMeasurementCoordinator,
                     calibrationRepository = dataContainer.calibrationRepository,
+                    simulatedBleTransport = dataContainer.simulatedBleTransport,
                 )
             }
             androidx.compose.runtime.LaunchedEffect(activeCalibrationOutcome) {
@@ -733,6 +736,7 @@ fun rememberPulseEntryProvider(
                         CalibrationWorkflow(
                             initialExerciseId = sourceExerciseId,
                             returnToActiveSet = true,
+                            environment = key.environment,
                         ),
                     )
                 },
@@ -991,21 +995,38 @@ fun rememberPulseEntryProvider(
             },
             showDeveloperDiagnostics = false,
             onOpenDeveloperDiagnostics = { navigator.navigate(HardwareDiagnostics) },
-            onOpenCalibrationWorkflow = { navigator.navigate(CalibrationWorkflow()) },
+            onOpenCalibrationWorkflow = {
+                val env = if (deviceUiState.activeProviderType == DeviceProviderType.SIMULATED &&
+                    envState is ExecutionEnvironmentState.DemoReady
+                ) {
+                    ExecutionEnvironmentKind.DEMO
+                } else {
+                    ExecutionEnvironmentKind.GENUINE
+                }
+                navigator.navigate(CalibrationWorkflow(environment = env))
+            },
         )
     }
 
     entry<CalibrationWorkflow> { key ->
+        val effectiveAuthRepo = if (key.environment == ExecutionEnvironmentKind.DEMO &&
+            envState is ExecutionEnvironmentState.DemoReady
+        ) {
+            (envState as ExecutionEnvironmentState.DemoReady).isolatedContainer.container.authRepository
+        } else {
+            dataContainer.authRepository
+        }
         val calVm: CalibrationWorkflowViewModel = viewModel(
-            key = "cal_${key.initialExerciseId ?: "default"}",
+            key = "cal_${key.environment.name}_${key.initialExerciseId ?: "default"}",
         ) {
             CalibrationWorkflowViewModel(
                 deviceRepository = dataContainer.deviceRepository,
                 calibrationRepository = dataContainer.calibrationRepository,
-                authRepository = dataContainer.authRepository,
+                authRepository = effectiveAuthRepo,
                 initialExerciseId = key.initialExerciseId,
                 physicalMeasurementCoordinator = dataContainer.physicalMeasurementCoordinator,
                 lockExerciseSelection = key.returnToActiveSet,
+                simulatedBleTransport = dataContainer.simulatedBleTransport,
             )
         }
         CalibrationWorkflowScreen(

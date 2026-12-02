@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ayasheta.pulsesmartgym.core.data.device.DeviceEventNormalizer
 import com.ayasheta.pulsesmartgym.core.data.device.FakeDeviceDataSource
+import com.ayasheta.pulsesmartgym.core.data.device.ble.SimulatedBleTransport
 import com.ayasheta.pulsesmartgym.core.data.device.NormalizedRepResult
 import com.ayasheta.pulsesmartgym.core.data.motion.DeliveryTerminalOutcome
 import com.ayasheta.pulsesmartgym.core.data.motion.LiveMotionChartState
@@ -80,6 +81,7 @@ class SetExecutionViewModel(
     private val forceManualMode: Boolean = false,
     private val physicalMeasurementCoordinator: PhysicalMeasurementCoordinator? = null,
     private val calibrationRepository: CalibrationRepository? = null,
+    private val simulatedBleTransport: SimulatedBleTransport? = null,
 ) : ViewModel() {
 
     private val stateKeyPrefix = "set_exec_${executionEnvironment.name}_${sessionId}_${exerciseId}_${setIndex}"
@@ -339,9 +341,13 @@ class SetExecutionViewModel(
                                     exerciseId = exercise.sourceExerciseId,
                                     trackingCategory = exercise.trackingCategorySnapshot,
                                 )
+                                val isPhysicalPipeline = physicalMeasurementCoordinator != null &&
+                                    (link.providerType == DeviceProviderType.REAL_BLE ||
+                                        (executionEnvironment == ExecutionEnvironmentKind.DEMO &&
+                                            link.providerType == DeviceProviderType.SIMULATED))
                                 val isGenuinePhysical = executionEnvironment == ExecutionEnvironmentKind.GENUINE &&
                                     link.providerType == DeviceProviderType.REAL_BLE
-                                if (isGenuinePhysical && physicalMeasurementCoordinator != null) {
+                                if (isPhysicalPipeline) {
                                     exercise.sourceExerciseId?.let { srcId ->
                                         val qKey = "$ownerId|$srcId|${link.selectedDevice?.id}|${link.connectionGeneration}|${link.phase}|$diagKey"
                                         if (lastReadinessQueryKey != qKey) {
@@ -353,7 +359,7 @@ class SetExecutionViewModel(
                                     lastReadinessQueryKey = null
                                 }
 
-                                val hasValidCalibration = if (isGenuinePhysical && physicalMeasurementCoordinator != null) {
+                                val hasValidCalibration = if (isPhysicalPipeline) {
                                     physicalReadiness is PhysicalReadinessResult.Ready
                                 } else {
                                     link.isCalibrated
@@ -362,7 +368,7 @@ class SetExecutionViewModel(
                                 val effectiveCaps = ExerciseTrackingCatalog.resolveEffectiveCapabilities(
                                     deviceCapabilities = resolveActiveDeviceCapabilities(
                                         base = link.capabilities,
-                                        isGenuinePhysical = isGenuinePhysical,
+                                        isGenuinePhysical = isGenuinePhysical || (isPhysicalPipeline && hasValidCalibration),
                                         hasPhysicalWindowOrReadiness = hasValidCalibration,
                                     ),
                                     exerciseConfig = exerciseConfig,
@@ -397,6 +403,8 @@ class SetExecutionViewModel(
                                     savedStateHandle[phaseKey] = SetExecutionPhase.ConnectionLost.name
                                     cancelOwnedCoordinatorWindow()
                                 } else if (effectivePhase == SetExecutionPhase.InProgress &&
+                                    phaseFlow.value == SetExecutionPhase.InProgress &&
+                                    !unresolvedFinalizationLossFlow.value &&
                                     effectiveDeviceAssisted &&
                                     isGenuinePhysical &&
                                     physicalMeasurementCoordinator != null &&
@@ -436,7 +444,7 @@ class SetExecutionViewModel(
                                     DeviceConnectionState.DISCONNECTED -> PulseBluetoothChipStatus.DISCONNECTED
                                 }
 
-                                val needsCalExerciseId = if (isGenuinePhysical) {
+                                val needsCalExerciseId = if (isPhysicalPipeline) {
                                     (physicalReadiness as? PhysicalReadinessResult.CalibrationRequired)?.entry?.exerciseId
                                 } else {
                                     null
@@ -454,11 +462,11 @@ class SetExecutionViewModel(
                                 val compatibilityNotice = when {
                                     !isDeviceConnected && executionEnvironment == ExecutionEnvironmentKind.DEMO ->
                                         "Sensor is not connected. Manual counter mode will be used."
-                                    isGenuinePhysical && physicalReadiness is PhysicalReadinessResult.CalibrationRequired ->
+                                    isPhysicalPipeline && physicalReadiness is PhysicalReadinessResult.CalibrationRequired ->
                                         physicalReadiness.reason
-                                    isGenuinePhysical && physicalReadiness is PhysicalReadinessResult.UnsupportedExercise ->
+                                    isPhysicalPipeline && physicalReadiness is PhysicalReadinessResult.UnsupportedExercise ->
                                         physicalReadiness.reason
-                                    isGenuinePhysical && physicalReadiness is PhysicalReadinessResult.DeviceNotReady ->
+                                    isPhysicalPipeline && physicalReadiness is PhysicalReadinessResult.DeviceNotReady ->
                                         physicalReadiness.reason
                                     effectiveDeviceAssisted &&
                                         effectivePhase == SetExecutionPhase.InProgress &&
@@ -538,7 +546,6 @@ class SetExecutionViewModel(
 
     private fun observeCalibrationChanges() {
         val calRepo = calibrationRepository ?: return
-        if (executionEnvironment != ExecutionEnvironmentKind.GENUINE) return
         viewModelScope.launch {
             combine(
                 authRepository.observeAuthState(),
@@ -616,7 +623,9 @@ class SetExecutionViewModel(
     private suspend fun deliverRepEvent(
         rep: com.ayasheta.pulsesmartgym.core.model.device.DeviceRepEvent,
     ): DeliveryTerminalOutcome {
-        if (executionEnvironment != ExecutionEnvironmentKind.GENUINE) {
+        if (executionEnvironment != ExecutionEnvironmentKind.GENUINE &&
+            executionEnvironment != ExecutionEnvironmentKind.DEMO
+        ) {
             return DeliveryTerminalOutcome.INTENTIONALLY_REJECTED
         }
         return withContext(Dispatchers.Main.immediate) {
@@ -633,8 +642,7 @@ class SetExecutionViewModel(
         viewModelScope.launch {
             deviceRepository.events.collect { event ->
                 if (event !is DeviceEvent.RepRecorded) return@collect
-                if (executionEnvironment == ExecutionEnvironmentKind.GENUINE &&
-                    physicalMeasurementCoordinator != null &&
+                if (physicalMeasurementCoordinator != null &&
                     (activeCoordinatorWindowId != null || finalizingWindowId != null)
                 ) {
                     return@collect
@@ -675,9 +683,13 @@ class SetExecutionViewModel(
             trackingCategory = exercise?.trackingCategorySnapshot
                 ?: com.ayasheta.pulsesmartgym.core.model.exercise.TrackingCategory.COMPOUND,
         )
+        val isPhysicalPipeline = physicalMeasurementCoordinator != null &&
+            (link.providerType == DeviceProviderType.REAL_BLE ||
+                (executionEnvironment == ExecutionEnvironmentKind.DEMO &&
+                    link.providerType == DeviceProviderType.SIMULATED))
         val isGenuinePhysical = executionEnvironment == ExecutionEnvironmentKind.GENUINE &&
             link.providerType == DeviceProviderType.REAL_BLE
-        val hasCal = if (isGenuinePhysical && physicalMeasurementCoordinator != null) {
+        val hasCal = if (isPhysicalPipeline) {
             physicalReadinessFlow.value is PhysicalReadinessResult.Ready ||
                 activeCoordinatorWindowId != null ||
                 finalizingWindowId != null
@@ -687,7 +699,7 @@ class SetExecutionViewModel(
         val effectiveCaps = ExerciseTrackingCatalog.resolveEffectiveCapabilities(
             deviceCapabilities = resolveActiveDeviceCapabilities(
                 base = link.capabilities,
-                isGenuinePhysical = isGenuinePhysical,
+                isGenuinePhysical = isGenuinePhysical || (isPhysicalPipeline && hasCal),
                 hasPhysicalWindowOrReadiness = hasCal,
             ),
             exerciseConfig = exerciseConfig,
@@ -925,7 +937,9 @@ class SetExecutionViewModel(
             isFinalizingFlow.value ||
             isEndingEarlyFlow.value ||
             phaseFlow.value == SetExecutionPhase.Saving ||
-            deviceRepository.linkState.value.providerType != DeviceProviderType.REAL_BLE
+            (deviceRepository.linkState.value.providerType != DeviceProviderType.REAL_BLE &&
+                !(executionEnvironment == ExecutionEnvironmentKind.DEMO &&
+                    deviceRepository.linkState.value.providerType == DeviceProviderType.SIMULATED))
         ) {
             return false
         }
@@ -959,10 +973,13 @@ class SetExecutionViewModel(
 
         val deviceAssisted = current.canStartDeviceAssisted && !forceManualMode
         val coordinator = physicalMeasurementCoordinator
-        if (deviceAssisted &&
-            executionEnvironment == ExecutionEnvironmentKind.GENUINE &&
-            coordinator != null
-        ) {
+        val useCoordinator = deviceAssisted &&
+            coordinator != null &&
+            (executionEnvironment == ExecutionEnvironmentKind.GENUINE ||
+                (executionEnvironment == ExecutionEnvironmentKind.DEMO &&
+                    deviceRepository.linkState.value.providerType == DeviceProviderType.SIMULATED &&
+                    physicalReadinessFlow.value is PhysicalReadinessResult.Ready))
+        if (useCoordinator) {
             val ownerId = activeOwnerId ?: return
             val sourceExId = latestSession?.exercises?.firstOrNull { it.id == exerciseId }?.sourceExerciseId ?: return
             startJob?.cancel()
@@ -1150,6 +1167,11 @@ class SetExecutionViewModel(
     fun simulateFullRep() {
         val current = _uiState.value as? SetExecutionUiState.Active ?: return
         if (!current.showSimulateButtons) return
+        val sourceExId = latestSession?.exercises?.firstOrNull { it.id == exerciseId }?.sourceExerciseId
+        if (simulatedBleTransport != null && activeCoordinatorWindowId != null && sourceExId != null) {
+            simulatedBleTransport.enqueueExerciseRep(sourceExId, fullRep = true)
+            return
+        }
         viewModelScope.launch {
             fakeDeviceDataSource?.emitSimulatedRep(
                 trackingWindowId = trackingWindowId,
@@ -1161,6 +1183,11 @@ class SetExecutionViewModel(
     fun simulatePartialRep() {
         val current = _uiState.value as? SetExecutionUiState.Active ?: return
         if (!current.showSimulateButtons) return
+        val sourceExId = latestSession?.exercises?.firstOrNull { it.id == exerciseId }?.sourceExerciseId
+        if (simulatedBleTransport != null && activeCoordinatorWindowId != null && sourceExId != null) {
+            simulatedBleTransport.enqueueExerciseRep(sourceExId, fullRep = false)
+            return
+        }
         viewModelScope.launch {
             fakeDeviceDataSource?.emitSimulatedRep(
                 trackingWindowId = trackingWindowId,
@@ -1172,6 +1199,12 @@ class SetExecutionViewModel(
     fun simulateConnectionDrop() {
         val current = _uiState.value as? SetExecutionUiState.Active ?: return
         if (!current.showSimulateButtons) return
+        if (simulatedBleTransport != null &&
+            deviceRepository.linkState.value.providerType == DeviceProviderType.SIMULATED
+        ) {
+            simulatedBleTransport.simulateConnectionLoss()
+            return
+        }
         viewModelScope.launch {
             fakeDeviceDataSource?.simulateConnectionLoss()
         }
@@ -1195,7 +1228,11 @@ class SetExecutionViewModel(
                         return@launch
                     }
                     val coordinator = physicalMeasurementCoordinator
-                    if (executionEnvironment == ExecutionEnvironmentKind.GENUINE && coordinator != null) {
+                    val shouldUseCoordinatorReconnect = coordinator != null &&
+                        (executionEnvironment == ExecutionEnvironmentKind.GENUINE ||
+                            (executionEnvironment == ExecutionEnvironmentKind.DEMO &&
+                                physicalReadinessFlow.value is PhysicalReadinessResult.Ready))
+                    if (shouldUseCoordinatorReconnect) {
                         val ownerId = activeOwnerId
                         val sourceExId = latestSession?.exercises?.firstOrNull { it.id == exerciseId }?.sourceExerciseId
                         if (ownerId == null || sourceExId == null) {

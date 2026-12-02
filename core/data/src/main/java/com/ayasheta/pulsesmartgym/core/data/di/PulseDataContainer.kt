@@ -10,6 +10,8 @@ import com.ayasheta.pulsesmartgym.core.data.device.RealBleDeviceDataSource
 import com.ayasheta.pulsesmartgym.core.data.device.ble.AndroidBleTransport
 import com.ayasheta.pulsesmartgym.core.data.device.ble.BleProtocolConfig
 import com.ayasheta.pulsesmartgym.core.data.device.ble.PulseCaptureWriter
+import com.ayasheta.pulsesmartgym.core.data.device.ble.SimulatedBleTransport
+import com.ayasheta.pulsesmartgym.core.model.device.DeviceProviderType
 import com.ayasheta.pulsesmartgym.core.data.motion.PhysicalMeasurementCoordinator
 import com.ayasheta.pulsesmartgym.core.data.motion.PulseMotionPipelineAdapter
 import com.ayasheta.pulsesmartgym.core.data.local.database.PulseDatabase
@@ -119,6 +121,19 @@ open class PulseDataContainer(
         FakeDeviceDataSource()
     }
 
+    open val simulatedBleTransport: SimulatedBleTransport by lazy {
+        SimulatedBleTransport()
+    }
+
+    open val simulatedBleDeviceDataSource: RealBleDeviceDataSource by lazy {
+        RealBleDeviceDataSource(
+            transport = simulatedBleTransport,
+            initialConfig = BleProtocolConfig.pulseImuV1Config(),
+            allowZeroTokenCompatibility = false,
+            providerType = DeviceProviderType.SIMULATED,
+        )
+    }
+
     open val realBleDeviceDataSource: RealBleDeviceDataSource by lazy {
         RealBleDeviceDataSource(
             transport = AndroidBleTransport(appContext),
@@ -132,6 +147,8 @@ open class PulseDataContainer(
         DefaultDeviceRepository(
             fakeDataSource = fakeDeviceDataSource,
             realBleDataSource = realBleDeviceDataSource,
+            simulatedBleTransport = simulatedBleTransport,
+            simulatedBleDataSource = simulatedBleDeviceDataSource,
         )
     }
 

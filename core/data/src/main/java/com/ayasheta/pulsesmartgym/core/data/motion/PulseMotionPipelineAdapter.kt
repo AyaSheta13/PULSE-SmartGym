@@ -192,7 +192,7 @@ class PulseMotionPipelineAdapter(
             launch {
                 deviceRepository.linkState.collect { link ->
                     if (activeWindowId != newWindowId) return@collect
-                    if (link.providerType != DeviceProviderType.REAL_BLE ||
+                    if ((link.providerType != DeviceProviderType.REAL_BLE && link.providerType != DeviceProviderType.SIMULATED) ||
                         link.connectionGeneration != activeGeneration ||
                         link.phase == DeviceConnectionState.DISCONNECTED ||
                         link.phase == DeviceConnectionState.CONNECTION_LOST ||

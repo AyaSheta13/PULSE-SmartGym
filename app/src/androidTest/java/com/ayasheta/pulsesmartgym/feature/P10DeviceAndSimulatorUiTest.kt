@@ -98,6 +98,22 @@ class P10DeviceAndSimulatorUiTest {
         activityRule.onNodeWithText("Connected (Sim)").assertIsDisplayed()
         activityRule.onAllNodesWithText("Start").onFirst().performScrollTo().performClick()
         activityRule.waitUntil(5_000) {
+            runCatching { activityRule.onNodeWithTag("button_set_calibrate_imu").assertExists(); true }.getOrDefault(false)
+        }
+        activityRule.onNodeWithTag("button_set_calibrate_imu").performClick()
+        activityRule.waitUntil(5_000) {
+            runCatching { activityRule.onNodeWithTag("button_cal_proceed_hold_still").assertExists(); true }.getOrDefault(false)
+        }
+        activityRule.onNodeWithTag("button_cal_proceed_hold_still").performScrollTo().performClick()
+        activityRule.waitUntil(8_000) {
+            runCatching { activityRule.onNodeWithTag("button_sim_motion_check_rep").assertExists(); true }.getOrDefault(false)
+        }
+        activityRule.onNodeWithTag("button_sim_motion_check_rep").performScrollTo().performClick()
+        activityRule.waitUntil(8_000) {
+            runCatching { activityRule.onNodeWithTag("button_cal_start_workout").assertExists(); true }.getOrDefault(false)
+        }
+        activityRule.onNodeWithTag("button_cal_start_workout").performScrollTo().performClick()
+        activityRule.waitUntil(5_000) {
             runCatching { activityRule.onNodeWithTag("button_set_execution_primary").assertExists(); true }.getOrDefault(false)
         }
         activityRule.onNodeWithText("Connected (Sim)").assertIsDisplayed()
@@ -114,6 +130,9 @@ class P10DeviceAndSimulatorUiTest {
         // 4. Emit 8 simulated reps -> simulate connection loss -> recovery sheet -> Continue Manually -> add 2 -> Finish Set
         repeat(8) {
             activityRule.onNodeWithTag("button_sim_full_rep").performScrollTo().performClick()
+        }
+        activityRule.waitUntil(10_000) {
+            runCatching { activityRule.onAllNodesWithText("8").onFirst().assertExists(); true }.getOrDefault(false)
         }
         activityRule.onAllNodesWithText("8").onFirst().assertIsDisplayed()
 
@@ -262,6 +281,22 @@ class P10DeviceAndSimulatorUiTest {
         }
         activityRule.onAllNodesWithText("Start").onFirst().performScrollTo().performClick()
         activityRule.waitUntil(5_000) {
+            runCatching { activityRule.onNodeWithTag("button_set_calibrate_imu").assertExists(); true }.getOrDefault(false)
+        }
+        activityRule.onNodeWithTag("button_set_calibrate_imu").performClick()
+        activityRule.waitUntil(5_000) {
+            runCatching { activityRule.onNodeWithTag("button_cal_proceed_hold_still").assertExists(); true }.getOrDefault(false)
+        }
+        activityRule.onNodeWithTag("button_cal_proceed_hold_still").performScrollTo().performClick()
+        activityRule.waitUntil(8_000) {
+            runCatching { activityRule.onNodeWithTag("button_sim_motion_check_rep").assertExists(); true }.getOrDefault(false)
+        }
+        activityRule.onNodeWithTag("button_sim_motion_check_rep").performScrollTo().performClick()
+        activityRule.waitUntil(8_000) {
+            runCatching { activityRule.onNodeWithTag("button_cal_start_workout").assertExists(); true }.getOrDefault(false)
+        }
+        activityRule.onNodeWithTag("button_cal_start_workout").performScrollTo().performClick()
+        activityRule.waitUntil(5_000) {
             runCatching { activityRule.onNodeWithTag("button_set_execution_primary").assertExists(); true }.getOrDefault(false)
         }
         activityRule.onNodeWithTag("button_set_execution_primary").performClick()
@@ -270,6 +305,9 @@ class P10DeviceAndSimulatorUiTest {
         }
         repeat(4) {
             activityRule.onNodeWithTag("button_sim_full_rep").performScrollTo().performClick()
+        }
+        activityRule.waitUntil(8_000) {
+            runCatching { activityRule.onAllNodesWithText("4").onFirst().assertExists(); true }.getOrDefault(false)
         }
         // Recreate Activity during unfinished demo set
         activityRule.activityRule.scenario.recreate()

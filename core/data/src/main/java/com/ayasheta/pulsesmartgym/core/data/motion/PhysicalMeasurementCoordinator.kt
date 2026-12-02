@@ -147,7 +147,7 @@ class PhysicalMeasurementCoordinator(
     private val calibrationRepository: CalibrationRepository,
     val pipelineAdapter: PulseMotionPipelineAdapter,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-    private val chartThrottleMs: Long = 50L,
+    private val chartThrottleMs: Long = 250L,
     private val ackTimeoutMs: Long = 3_000L,
     private val maxSampleStalenessMs: Long = 3_000L,
     private val timeProviderMs: () -> Long = { System.currentTimeMillis() },
@@ -246,7 +246,7 @@ class PhysicalMeasurementCoordinator(
             }
 
             val link = deviceRepository.linkState.value
-            if (link.providerType != DeviceProviderType.REAL_BLE ||
+            if ((link.providerType != DeviceProviderType.REAL_BLE && link.providerType != DeviceProviderType.SIMULATED) ||
                 link.phase != DeviceConnectionState.CONNECTED ||
                 link.connectionGeneration != ctx.connectionGeneration
             ) {
@@ -267,7 +267,7 @@ class PhysicalMeasurementCoordinator(
 
             val repEvent = DeviceRepEvent(
                 eventId = delivery.eventId,
-                providerType = DeviceProviderType.REAL_BLE,
+                providerType = link.providerType,
                 connectionGeneration = m.connectionGeneration,
                 trackingWindowId = m.windowId,
                 classification = m.classification,
@@ -277,7 +277,11 @@ class PhysicalMeasurementCoordinator(
                 angularRomDegrees = m.romDeg,
                 linearRomCm = null,
                 peakAccelerationMetersPerSecondSquared = m.peakDynamicAccelMps2,
-                origin = MeasurementOrigin.SENSOR_TELEMETRY,
+                origin = if (link.providerType == DeviceProviderType.SIMULATED) {
+                    MeasurementOrigin.SIMULATED_TELEMETRY
+                } else {
+                    MeasurementOrigin.SENSOR_TELEMETRY
+                },
                 streamEpoch = m.streamEpoch,
                 profileId = m.profileId,
                 profileVersion = m.profileVersion,
@@ -381,7 +385,7 @@ class PhysicalMeasurementCoordinator(
 
         val link = deviceRepository.linkState.value
         val deviceId = link.selectedDevice?.id
-        if (link.providerType != DeviceProviderType.REAL_BLE ||
+        if ((link.providerType != DeviceProviderType.REAL_BLE && link.providerType != DeviceProviderType.SIMULATED) ||
             link.phase != DeviceConnectionState.CONNECTED ||
             link.connectionGeneration <= 0L ||
             deviceId.isNullOrBlank()
@@ -573,7 +577,11 @@ class PhysicalMeasurementCoordinator(
             profileId = activeProfile.profileId,
             profileVersion = activeProfile.profileVersion,
             calibrationRevision = activeCal.calibrationRevision,
-            origin = MeasurementOrigin.SENSOR_TELEMETRY,
+            origin = if (deviceRepository.linkState.value.providerType == DeviceProviderType.SIMULATED) {
+                MeasurementOrigin.SIMULATED_TELEMETRY
+            } else {
+                MeasurementOrigin.SENSOR_TELEMETRY
+            },
             startedAtMs = timeProviderMs(),
             startBoundaryTimestampUs = boundaryTsUs,
         )
@@ -801,7 +809,8 @@ class PhysicalMeasurementCoordinator(
                 val diag = deviceRepository.diagnostics.value
                 val sampleRxMs = diag.lastSampleReceivedTimestampMs ?: diag.lastReceivedTimestampMs
                 val failureReason = when {
-                    link.providerType != DeviceProviderType.REAL_BLE -> "Provider switched away from Real BLE"
+                    (link.providerType != DeviceProviderType.REAL_BLE && link.providerType != DeviceProviderType.SIMULATED) ->
+                        "Provider switched away from BLE"
                     link.connectionGeneration != ctx.connectionGeneration -> "BLE connection generation changed"
                     link.phase != DeviceConnectionState.CONNECTED -> "BLE link ${link.phase.name.lowercase()}"
                     status == null || !status.imuOk || status.calMotionErr -> "IMU hardware fault"

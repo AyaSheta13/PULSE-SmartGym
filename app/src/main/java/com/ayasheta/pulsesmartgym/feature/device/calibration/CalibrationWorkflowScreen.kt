@@ -89,6 +89,7 @@ fun CalibrationWorkflowScreen(
         onBackStage = viewModel::goBackStage,
         onContinueManualWorkout = onContinueManualWorkout,
         onStartWorkoutClick = onStartWorkoutClick,
+        onSimulateMotionCheckRep = viewModel::simulateMotionCheckRep,
         modifier = modifier,
     )
 }
@@ -108,6 +109,7 @@ fun CalibrationWorkflowContent(
     onBackStage: () -> Unit,
     onContinueManualWorkout: () -> Unit,
     onStartWorkoutClick: () -> Unit = onBackClick,
+    onSimulateMotionCheckRep: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val totalSteps = CalibrationWorkflowStage.entries.size
@@ -469,6 +471,16 @@ fun CalibrationWorkflowContent(
                                     modifier = Modifier.weight(1f).testTag("button_cal_retry_motion_check"),
                                 ) {
                                     Text(if (state.isCheckingMotion) "Listening..." else "Retry Check", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (state.isSimulatedMode && state.isCheckingMotion) {
+                                OutlinedButton(
+                                    onClick = onSimulateMotionCheckRep,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("button_sim_motion_check_rep"),
+                                ) {
+                                    Text("Sim Dev: +1 Practice Rep", fontSize = 12.sp)
                                 }
                             }
                         }
