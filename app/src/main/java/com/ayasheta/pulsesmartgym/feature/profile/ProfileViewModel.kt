@@ -99,6 +99,7 @@ class ProfileViewModel(
             weightKg = profile?.weightKg,
             fitnessGoal = profile?.fitnessGoal,
             preferredWeightUnit = preferences.preferredWeightUnit,
+            repSoundEnabled = preferences.repSoundEnabled,
             activeSheet = sheet,
         )
     }
@@ -115,6 +116,12 @@ class ProfileViewModel(
         viewModelScope.launch {
             userPreferencesRepository.updatePreferredWeightUnit(WeightUnit.KG)
             activeSheet.value = null
+        }
+    }
+
+    fun setRepSoundEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            userPreferencesRepository.updateRepSoundEnabled(enabled)
         }
     }
 

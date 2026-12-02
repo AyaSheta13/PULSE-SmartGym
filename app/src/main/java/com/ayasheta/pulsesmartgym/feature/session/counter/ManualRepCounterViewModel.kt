@@ -3,6 +3,7 @@ package com.ayasheta.pulsesmartgym.feature.session.counter
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.ayasheta.pulsesmartgym.core.data.audio.RepSoundPlayer
 import com.ayasheta.pulsesmartgym.core.model.common.DomainResult
 import com.ayasheta.pulsesmartgym.core.model.common.WeightLoad
 import com.ayasheta.pulsesmartgym.core.model.common.WeightUnit
@@ -44,6 +45,7 @@ class ManualRepCounterViewModel(
     private val elapsedRealtimeMs: () -> Long = { android.os.SystemClock.elapsedRealtime() },
     private val setDraftStore: SetDraftStore? = null,
     private val executionEnvironment: ExecutionEnvironmentKind = ExecutionEnvironmentKind.GENUINE,
+    private val repSoundPlayer: RepSoundPlayer = RepSoundPlayer.NoOp,
 ) : ViewModel() {
 
     private val stateKeyPrefix = "counter_${executionEnvironment.name}_${sessionId}_${exerciseId}_${setIndex}"
@@ -342,10 +344,15 @@ class ManualRepCounterViewModel(
                 ),
             )
             persistFallbackDraftToSavedState()
+            repSoundPlayer.playRepTick()
         } else {
             errorMessageFlow.value = null
-            currentRepsFlow.update { next ->
-                (next + 1).coerceAtMost(999).also { savedStateHandle[repsKey] = it }
+            val previous = currentRepsFlow.value
+            val updated = (previous + 1).coerceAtMost(999)
+            currentRepsFlow.value = updated
+            savedStateHandle[repsKey] = updated
+            if (updated > previous) {
+                repSoundPlayer.playRepTick()
             }
         }
     }

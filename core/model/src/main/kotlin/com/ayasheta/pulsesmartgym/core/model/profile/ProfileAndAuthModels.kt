@@ -6,6 +6,7 @@ data class UserPreferences(
     val preferredWeightUnit: WeightUnit = WeightUnit.KG,
     val onboardingCompleted: Boolean = false,
     val defaultRestSeconds: Int = 90,
+    val repSoundEnabled: Boolean = true,
 )
 
 data class AuthUser(

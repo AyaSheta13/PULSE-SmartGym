@@ -32,6 +32,7 @@ import com.ayasheta.pulsesmartgym.feature.session.counter.SetExecutionDraft
 import com.ayasheta.pulsesmartgym.feature.session.counter.SetFinishHelper
 import com.ayasheta.pulsesmartgym.feature.session.counter.SetSubmissionOutcome
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import com.ayasheta.pulsesmartgym.core.data.audio.RepSoundPlayer
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -59,6 +60,7 @@ class DeviceAssistedRepCounterViewModel(
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
     private val elapsedRealtimeMs: () -> Long = { android.os.SystemClock.elapsedRealtime() },
     private val executionEnvironment: ExecutionEnvironmentKind = ExecutionEnvironmentKind.DEMO,
+    private val repSoundPlayer: RepSoundPlayer = RepSoundPlayer.NoOp,
 ) : ViewModel() {
 
     private val stateKeyPrefix = "device_counter_${executionEnvironment.name}_${sessionId}_${exerciseId}_${setIndex}"
@@ -352,6 +354,7 @@ class DeviceAssistedRepCounterViewModel(
                         fullRepsFlow.value = updatedLedger.count { it.classification == RepClassification.FULL }
                         partialRepsFlow.value = updatedLedger.count { it.classification == RepClassification.PARTIAL }
                         persistDraft()
+                        repSoundPlayer.playRepTick()
                     }
                     is NormalizedRepResult.Rejected -> {
                         if (normalized.reason.startsWith("Exceeded maximum accepted events") ||
@@ -431,6 +434,7 @@ class DeviceAssistedRepCounterViewModel(
         fullRepsFlow.value = updatedLedger.count { it.classification == RepClassification.FULL }
         partialRepsFlow.value = updatedLedger.count { it.classification == RepClassification.PARTIAL }
         persistDraft()
+        repSoundPlayer.playRepTick()
     }
 
     fun incrementManualPartialRep() {
@@ -450,6 +454,7 @@ class DeviceAssistedRepCounterViewModel(
         fullRepsFlow.value = updatedLedger.count { it.classification == RepClassification.FULL }
         partialRepsFlow.value = updatedLedger.count { it.classification == RepClassification.PARTIAL }
         persistDraft()
+        repSoundPlayer.playRepTick()
     }
 
     fun decrementManualRep() {

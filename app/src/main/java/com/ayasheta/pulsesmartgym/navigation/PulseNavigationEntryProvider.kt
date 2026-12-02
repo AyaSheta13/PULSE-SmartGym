@@ -736,6 +736,7 @@ fun rememberPulseEntryProvider(
                     physicalMeasurementCoordinator = dataContainer.physicalMeasurementCoordinator,
                     calibrationRepository = dataContainer.calibrationRepository,
                     simulatedBleTransport = dataContainer.simulatedBleTransport,
+                    repSoundPlayer = dataContainer.repSoundPlayer,
                 )
             }
             com.ayasheta.pulsesmartgym.feature.session.execution.SetExecutionScreen(
@@ -790,6 +791,7 @@ fun rememberPulseEntryProvider(
                     savedStateHandle = createSavedStateHandle(),
                     setDraftStore = setDraftStore,
                     executionEnvironment = key.environment,
+                    repSoundPlayer = dataContainer.repSoundPlayer,
                 )
             }
             com.ayasheta.pulsesmartgym.feature.session.counter.ManualRepCounterScreen(
@@ -846,6 +848,7 @@ fun rememberPulseEntryProvider(
                     setDraftStore = setDraftStore,
                     savedStateHandle = createSavedStateHandle(),
                     executionEnvironment = key.environment,
+                    repSoundPlayer = dataContainer.repSoundPlayer,
                 )
             }
             DeviceAssistedRepCounterScreen(

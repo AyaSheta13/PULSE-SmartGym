@@ -68,6 +68,7 @@ fun ProfileScreen(
         onOpenSheet = viewModel::openSheet,
         onDismissSheet = viewModel::dismissSheet,
         onConfirmMetricUnits = viewModel::confirmMetricUnits,
+        onToggleRepSound = viewModel::setRepSoundEnabled,
         onLogoutClick = { viewModel.signOut(onLoggedOut) },
         modifier = modifier,
         deviceStatusText = deviceStatusText,
@@ -85,6 +86,7 @@ fun ProfileScreenContent(
     onLogoutClick: () -> Unit,
     modifier: Modifier = Modifier,
     deviceStatusText: String = "Not paired • Tap to connect",
+    onToggleRepSound: (Boolean) -> Unit = {},
 ) {
     val listState = rememberLazyListState()
 
@@ -161,8 +163,10 @@ fun ProfileScreenContent(
                         SettingsMenuCard(
                             isGuest = uiState.isGuest,
                             preferredWeightUnit = uiState.preferredWeightUnit,
+                            repSoundEnabled = uiState.repSoundEnabled,
                             onAccountPreferencesClick = { onOpenSheet(ProfileModalSheet.ACCOUNT_PREFERENCES) },
                             onUnitsClick = { onOpenSheet(ProfileModalSheet.UNITS_AND_MEASUREMENTS) },
+                            onToggleRepSound = onToggleRepSound,
                             onRemindersClick = { onOpenSheet(ProfileModalSheet.WORKOUT_REMINDERS_COMING_SOON) },
                             onPrivacyClick = { onOpenSheet(ProfileModalSheet.PRIVACY_AND_LOCAL_DATA) },
                         )
@@ -469,8 +473,10 @@ private fun MyPulseDeviceCard(
 private fun SettingsMenuCard(
     isGuest: Boolean,
     preferredWeightUnit: WeightUnit,
+    repSoundEnabled: Boolean,
     onAccountPreferencesClick: () -> Unit,
     onUnitsClick: () -> Unit,
+    onToggleRepSound: (Boolean) -> Unit,
     onRemindersClick: () -> Unit,
     onPrivacyClick: () -> Unit,
 ) {
@@ -504,6 +510,14 @@ private fun SettingsMenuCard(
             testTag = "settings_row_units",
         )
         MenuDivider()
+        SettingsToggleRow(
+            title = "Rep Sound",
+            description = "Play a sound when a repetition is counted.",
+            checked = repSoundEnabled,
+            onCheckedChange = onToggleRepSound,
+            testTag = "settings_toggle_rep_sound",
+        )
+        MenuDivider()
         SettingsMenuRow(
             iconRes = R.drawable.ic_reminders_bell,
             title = "Workout Reminders",
@@ -521,6 +535,65 @@ private fun SettingsMenuCard(
             onClick = onPrivacyClick,
             testTag = "settings_row_privacy",
         )
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String,
+) {
+    val trackColor = if (checked) Color(0xFFFF6D48) else Color(0xFFD6CFC9)
+    val thumbAlign = if (checked) Alignment.CenterEnd else Alignment.CenterStart
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 8.dp)
+            .testTag(testTag),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            BasicText(
+                text = title,
+                style = PulseTheme.typography.cardTitle.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ProfileTextPrimary,
+                ),
+            )
+            BasicText(
+                text = description,
+                style = PulseTheme.typography.contentPrimary.copy(
+                    fontSize = 11.sp,
+                    color = ProfileTextSecondary,
+                ),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(width = 44.dp, height = 26.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(trackColor)
+                .padding(3.dp),
+            contentAlignment = thumbAlign,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White),
+            )
+        }
     }
 }
 

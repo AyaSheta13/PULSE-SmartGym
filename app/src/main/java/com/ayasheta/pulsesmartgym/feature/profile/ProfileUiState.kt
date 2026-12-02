@@ -29,6 +29,7 @@ sealed interface ProfileUiState {
         val weightKg: Double?,
         val fitnessGoal: FitnessGoal?,
         val preferredWeightUnit: WeightUnit,
+        val repSoundEnabled: Boolean = true,
         val activeSheet: ProfileModalSheet? = null,
     ) : ProfileUiState
 }

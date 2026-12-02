@@ -23,4 +23,8 @@ class DataStoreUserPreferencesRepository(
     override suspend fun updateDefaultRestSeconds(seconds: Int) {
         dataSource.updateDefaultRestSeconds(seconds)
     }
+
+    override suspend fun updateRepSoundEnabled(enabled: Boolean) {
+        dataSource.updateRepSoundEnabled(enabled)
+    }
 }

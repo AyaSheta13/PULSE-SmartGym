@@ -55,6 +55,7 @@ open class PulsePreferencesDataSource(
                 preferredWeightUnit = unit,
                 onboardingCompleted = prefs[KEY_ONBOARDING_COMPLETED] ?: false,
                 defaultRestSeconds = prefs[KEY_DEFAULT_REST_SECONDS] ?: 90,
+                repSoundEnabled = prefs[KEY_REP_SOUND_ENABLED] ?: true,
             )
         }
 
@@ -74,6 +75,12 @@ open class PulsePreferencesDataSource(
         require(seconds >= 0) { "Rest seconds cannot be negative: $seconds" }
         dataStore.edit { prefs ->
             prefs[KEY_DEFAULT_REST_SECONDS] = seconds
+        }
+    }
+
+    suspend fun updateRepSoundEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_REP_SOUND_ENABLED] = enabled
         }
     }
 
@@ -166,6 +173,7 @@ open class PulsePreferencesDataSource(
         val KEY_WEIGHT_UNIT = stringPreferencesKey("preferred_weight_unit")
         val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val KEY_DEFAULT_REST_SECONDS = intPreferencesKey("default_rest_seconds")
+        val KEY_REP_SOUND_ENABLED = booleanPreferencesKey("rep_sound_enabled")
         val KEY_GUEST_OWNER_ID = stringPreferencesKey("guest_owner_id")
         val KEY_SESSION_KIND = stringPreferencesKey("active_session_kind")
         val KEY_SESSION_OWNER_ID = stringPreferencesKey("active_session_owner_id")

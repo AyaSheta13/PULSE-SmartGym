@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
+import com.ayasheta.pulsesmartgym.core.data.audio.RepSoundPlayer
+import com.ayasheta.pulsesmartgym.core.data.audio.SoundPoolRepSoundPlayer
 import com.ayasheta.pulsesmartgym.core.data.device.DefaultDeviceRepository
 import com.ayasheta.pulsesmartgym.core.data.device.FakeDeviceDataSource
 import com.ayasheta.pulsesmartgym.core.data.device.RealBleDeviceDataSource
@@ -178,6 +180,13 @@ open class PulseDataContainer(
             calibrationRepository = calibrationRepository,
             pipelineAdapter = PulseMotionPipelineAdapter(deviceRepository = deviceRepository),
             requireRuntimePlacementConfirmation = true,
+        )
+    }
+
+    val repSoundPlayer: RepSoundPlayer by lazy {
+        SoundPoolRepSoundPlayer(
+            appContext = appContext,
+            userPreferencesRepository = userPreferencesRepository,
         )
     }
 

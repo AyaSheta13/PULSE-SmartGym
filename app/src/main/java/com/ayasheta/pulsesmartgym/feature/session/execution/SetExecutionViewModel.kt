@@ -53,6 +53,7 @@ import com.ayasheta.pulsesmartgym.core.model.repository.WorkoutSessionRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
+import com.ayasheta.pulsesmartgym.core.data.audio.RepSoundPlayer
 import com.ayasheta.pulsesmartgym.core.model.session.RecordSetRequest
 import com.ayasheta.pulsesmartgym.core.model.session.SessionStatus
 import com.ayasheta.pulsesmartgym.core.model.session.WorkoutSession
@@ -99,6 +100,7 @@ class SetExecutionViewModel(
     private val physicalMeasurementCoordinator: PhysicalMeasurementCoordinator? = null,
     private val calibrationRepository: CalibrationRepository? = null,
     private val simulatedBleTransport: SimulatedBleTransport? = null,
+    private val repSoundPlayer: RepSoundPlayer = RepSoundPlayer.NoOp,
 ) : ViewModel() {
 
     private val stateKeyPrefix = "set_exec_${executionEnvironment.name}_${sessionId}_${exerciseId}_${setIndex}"
@@ -786,6 +788,7 @@ class SetExecutionViewModel(
                     partialRepsFlow.value = updatedLedger.count { it.classification == RepClassification.PARTIAL }
                     ledgerRevisionFlow.value += 1L
                     persistDraft()
+                    repSoundPlayer.playRepTick()
                     DeliveryTerminalOutcome.ACCEPTED
                 }
                 is NormalizedRepResult.Rejected -> {
@@ -1095,6 +1098,7 @@ class SetExecutionViewModel(
             fullRepsFlow.value += 1
             errorMessageFlow.value = null
             persistDraft()
+            repSoundPlayer.playRepTick()
             return
         }
         synchronized(ledgerLock) {
@@ -1117,6 +1121,7 @@ class SetExecutionViewModel(
             ledgerRevisionFlow.value += 1L
             errorMessageFlow.value = null
             persistDraft()
+            repSoundPlayer.playRepTick()
         }
     }
 

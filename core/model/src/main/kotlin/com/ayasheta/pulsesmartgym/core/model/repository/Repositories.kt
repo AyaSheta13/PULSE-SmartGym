@@ -89,6 +89,7 @@ interface UserPreferencesRepository {
     suspend fun updatePreferredWeightUnit(unit: WeightUnit)
     suspend fun setOnboardingCompleted(completed: Boolean)
     suspend fun updateDefaultRestSeconds(seconds: Int)
+    suspend fun updateRepSoundEnabled(enabled: Boolean)
 }
 
 interface AuthRepository {
