@@ -50,8 +50,15 @@ class ExerciseDetailsUiTest {
                         bodyPartLabel = bench.muscleGroup.displayLabel(),
                         equipmentLabel = bench.equipment.displayLabel(),
                         categoryLabel = bench.trackingCategory.displayLabel(),
-                        imageRes = resolveExerciseThumbnailRes(bench.imageKey, bench.muscleGroup),
+                        imageRes = com.ayasheta.pulsesmartgym.feature.workout.components.resolveExerciseDetailIllustrationRes(
+                            bench.imageKey,
+                            bench.muscleGroup,
+                        ),
                         guide = guide,
+                        sensorSetup = com.ayasheta.pulsesmartgym.feature.workout.exercise.resolveExerciseSensorSetup(
+                            bench.id,
+                            bench.muscleGroup,
+                        ),
                     ),
                     onBackClick = {},
                 )
@@ -64,7 +71,10 @@ class ExerciseDetailsUiTest {
         composeRule.onNodeWithText("BARBELL").assertIsDisplayed()
         composeRule.onNodeWithText("LINEAR").assertIsDisplayed()
         composeRule.onNodeWithTag("exercise_details_primary_muscles").assertIsDisplayed()
+        composeRule.onNodeWithTag("tab_exercise_how_to").performClick()
         composeRule.onNodeWithTag("exercise_details_instructions").assertIsDisplayed()
+        composeRule.onNodeWithTag("tab_exercise_sensor_setup").performClick()
+        composeRule.onNodeWithTag("exercise_details_sensor_setup").assertIsDisplayed()
     }
 
     @Test

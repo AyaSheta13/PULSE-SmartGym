@@ -33,15 +33,15 @@ import com.ayasheta.pulsesmartgym.core.model.device.DeviceOperationResult
 import com.ayasheta.pulsesmartgym.core.model.device.DeviceProviderType
 import com.ayasheta.pulsesmartgym.core.model.device.ExecutionEnvironmentKind
 import com.ayasheta.pulsesmartgym.core.model.device.MeasurementOrigin
-import com.ayasheta.pulsesmartgym.core.model.motion.CalibrationQualityConfig
-import com.ayasheta.pulsesmartgym.core.model.motion.CalibrationWorkflowStage
+import com.ayasheta.pulsesmartgym.core.data.motion.CalibrationQualityValidator
+import com.ayasheta.pulsesmartgym.core.model.device.PulseImuCommand
 import com.ayasheta.pulsesmartgym.core.model.motion.MountingOrientation
+import com.ayasheta.pulsesmartgym.core.model.motion.PhysicalImuExerciseCatalog
 import com.ayasheta.pulsesmartgym.core.model.motion.ScopedCalibrationRecord
 import com.ayasheta.pulsesmartgym.core.model.motion.SensorPlacement
 import com.ayasheta.pulsesmartgym.core.model.workout.PlanExerciseDraft
 import com.ayasheta.pulsesmartgym.core.model.workout.PlannedSetDraft
 import com.ayasheta.pulsesmartgym.core.model.workout.WorkoutPlanDraft
-import com.ayasheta.pulsesmartgym.feature.device.calibration.CalibrationWorkflowViewModel
 import com.ayasheta.pulsesmartgym.feature.session.execution.SetExecutionPhase
 import com.ayasheta.pulsesmartgym.feature.session.execution.SetExecutionScreen
 import com.ayasheta.pulsesmartgym.feature.session.execution.SetExecutionUiState
@@ -178,19 +178,6 @@ class H8_AReactiveSetExecutionUiTest {
 
                 connectFakeBle(deviceRepo, rawTransport, deviceId, statusFlags = 0x11)
 
-                val calVm = CalibrationWorkflowViewModel(
-                    deviceRepository = deviceRepo,
-                    calibrationRepository = base.calibrationRepository,
-                    authRepository = base.authRepository,
-                    qualityConfig = CalibrationQualityConfig(
-                        minAssessmentSamples = 10,
-                        productionCaptureSamples = 15,
-                        minCaptureDurationUs = 100_000L,
-                    ),
-                    physicalMeasurementCoordinator = coordinator,
-                )
-                calVm.selectExercise("ex_back_squat")
-
                 val responderJob = launch {
                     rawTransport.writtenCommands.first { it.isNotEmpty() && it[0] == 0x01.toByte() }
                     rawTransport.emit(
@@ -210,6 +197,7 @@ class H8_AReactiveSetExecutionUiTest {
                     )
                 }
 
+                deviceRepo.sendCommand(PulseImuCommand.CAL)
                 for (warmup in 0 until 2) {
                     val warmupBatch = (0 until 5).map { j ->
                         doubleArrayOf(50_000.0 + (warmup * 5 + j) * 10_000.0, 0.0, 9.80665, 0.0)
@@ -224,34 +212,67 @@ class H8_AReactiveSetExecutionUiTest {
                 }
                 delay(30)
 
-                val captureJob = launch {
-                    calVm.uiState.first {
-                        it.holdStillStatusText.contains("capturing", ignoreCase = true)
-                    }
-                    delay(40)
-                    val stationary = (0 until 45).map { i ->
-                        doubleArrayOf(200_000.0 + i * 10_000.0, 0.0, 9.80665, 0.0)
-                    }
-                    stationary.chunked(5).forEachIndexed { idx, batch ->
-                        rawTransport.emit(
-                            BleTransportEvent.NotificationReceived(
-                                BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
-                                encodeBatch(idx + 2, batch),
-                                connectionToken = 1L,
-                            ),
-                        )
-                        delay(20)
+                val capturedSamples = mutableListOf<com.ayasheta.pulsesmartgym.core.model.device.ImuSample>()
+                val collectJob = launch {
+                    deviceRepo.imuSamples.collect { s ->
+                        if (s.quality.gyroCalApplied && !s.quality.imuError) {
+                            capturedSamples.add(s)
+                        }
                     }
                 }
-                calVm.uiState.first {
-                    it.isPhysicalBleConnected && it.isStatusValidated && it.isImuHealthy && it.isStreamFresh
+                val stationary = (0 until 30).map { i ->
+                    doubleArrayOf(200_000.0 + i * 10_000.0, 0.0, 9.80665, 0.0)
                 }
-                calVm.proceedToHoldStill()
-                kotlinx.coroutines.withTimeout(6_000) {
-                    calVm.uiState.first { it.stage == CalibrationWorkflowStage.MOTION_CHECK && it.savedRecord != null }
+                stationary.chunked(5).forEachIndexed { idx, batch ->
+                    rawTransport.emit(
+                        BleTransportEvent.NotificationReceived(
+                            BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
+                            encodeBatch(idx + 2, batch),
+                            connectionToken = 1L,
+                        ),
+                    )
+                    delay(20)
                 }
+                kotlinx.coroutines.withTimeout(3_000) {
+                    while (capturedSamples.size < 15) delay(20)
+                }
+                collectJob.cancel()
                 responderJob.cancel()
-                captureJob.cancel()
+
+                val entry = PhysicalImuExerciseCatalog.findEntry("ex_back_squat")!!
+                val baseline = CalibrationQualityValidator.computeStationaryBaseline(
+                    samples = capturedSamples,
+                    placement = entry.profile!!.placement,
+                )
+                val record = ScopedCalibrationRecord(
+                    ownerId = ownerId,
+                    deviceId = deviceId,
+                    firmwareSignature = "PULSE_IMU_V1|whoAmI=106",
+                    exerciseId = entry.exerciseId,
+                    profileId = entry.profile!!.profileId,
+                    profileVersion = entry.profile!!.profileVersion,
+                    placement = entry.profile!!.placement,
+                    mountingOrientation = MountingOrientation.IDENTITY,
+                    gyroBiasXDps = baseline.calibrationState.gyroBiasXDps,
+                    gyroBiasYDps = baseline.calibrationState.gyroBiasYDps,
+                    gyroBiasZDps = baseline.calibrationState.gyroBiasZDps,
+                    referenceRollDeg = baseline.coordinateTransform.referenceRollDeg,
+                    referencePitchDeg = baseline.coordinateTransform.referencePitchDeg,
+                    confidence = baseline.report.confidence,
+                    calibrationRevision = 1L,
+                    calibratedAtEpochMs = System.currentTimeMillis(),
+                )
+                base.calibrationRepository.saveValidCalibration(record)
+                coordinator.confirmPlacementForCurrentSession(
+                    ownerId = ownerId,
+                    deviceId = deviceId,
+                    profileId = record.profileId,
+                    profileVersion = record.profileVersion,
+                    placement = record.placement,
+                    calibrationRevision = record.calibrationRevision,
+                    motionFamily = entry.profile!!.motionFamily,
+                    record = record,
+                )
                 assertNotNull(base.calibrationRepository.getCalibration(ownerId, deviceId, "ex_back_squat"))
                 rawTransport.emit(
                     BleTransportEvent.NotificationReceived(
@@ -293,6 +314,10 @@ class H8_AReactiveSetExecutionUiTest {
                 }
             }
 
+            composeRule.waitUntil(timeoutMillis = 8_000) {
+                (setVm.uiState.value as? SetExecutionUiState.Active)?.exerciseSetupSheet?.visible == true
+            }
+            setVm.dismissExerciseSetupSheet()
             composeRule.waitUntil(timeoutMillis = 8_000) {
                 (setVm.uiState.value as? SetExecutionUiState.Active)?.canStartDeviceAssisted == true
             }
@@ -547,6 +572,10 @@ class H8_AReactiveSetExecutionUiTest {
                 }
             }
 
+            composeRule.waitUntil(timeoutMillis = 8_000) {
+                (setVm.uiState.value as? SetExecutionUiState.Active)?.exerciseSetupSheet?.visible == true
+            }
+            setVm.dismissExerciseSetupSheet()
             composeRule.waitUntil(timeoutMillis = 8_000) {
                 (setVm.uiState.value as? SetExecutionUiState.Active)?.canStartDeviceAssisted == true
             }

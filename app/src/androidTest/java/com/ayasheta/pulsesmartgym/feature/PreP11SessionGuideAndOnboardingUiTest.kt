@@ -206,8 +206,15 @@ class PreP11SessionGuideAndOnboardingUiTest {
                             bodyPartLabel = target.muscleGroup.displayLabel(),
                             equipmentLabel = target.equipment.displayLabel(),
                             categoryLabel = target.trackingCategory.displayLabel(),
-                            imageRes = resolveExerciseThumbnailRes(target.imageKey, target.muscleGroup),
+                            imageRes = com.ayasheta.pulsesmartgym.feature.workout.components.resolveExerciseDetailIllustrationRes(
+                                target.imageKey,
+                                target.muscleGroup,
+                            ),
                             guide = ExerciseGuideCatalog.forExercise(target),
+                            sensorSetup = com.ayasheta.pulsesmartgym.feature.workout.exercise.resolveExerciseSensorSetup(
+                                target.id,
+                                target.muscleGroup,
+                            ),
                         ),
                         onBackClick = { selectedDetailsId = null },
                     )
@@ -231,6 +238,8 @@ class PreP11SessionGuideAndOnboardingUiTest {
         composeRule.onNodeWithTag("session_exercise_title_se_incline").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText(inclineDb.name).assertIsDisplayed()
+        composeRule.onNodeWithTag("tab_exercise_how_to").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("exercise_details_instructions").assertIsDisplayed()
         assertFalse(endEarlyRequested)
         saveScreenshot("android_exercise_details_from_session.png")

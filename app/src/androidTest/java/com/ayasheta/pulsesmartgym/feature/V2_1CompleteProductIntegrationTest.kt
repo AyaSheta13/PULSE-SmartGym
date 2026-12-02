@@ -29,14 +29,16 @@ import com.ayasheta.pulsesmartgym.core.model.device.MeasurementOrigin
 import com.ayasheta.pulsesmartgym.core.model.device.RepClassification
 import com.ayasheta.pulsesmartgym.core.model.history.WorkoutAnalytics
 import com.ayasheta.pulsesmartgym.core.model.history.WorkoutPerformanceAnalytics
-import com.ayasheta.pulsesmartgym.core.model.motion.CalibrationQualityConfig
-import com.ayasheta.pulsesmartgym.core.model.motion.CalibrationWorkflowStage
+import com.ayasheta.pulsesmartgym.core.data.motion.CalibrationQualityValidator
+import com.ayasheta.pulsesmartgym.core.model.device.PulseImuCommand
 import com.ayasheta.pulsesmartgym.core.model.motion.MotionAlgorithmVersion
 import com.ayasheta.pulsesmartgym.core.model.motion.MotionTrackingStrategyType
+import com.ayasheta.pulsesmartgym.core.model.motion.MountingOrientation
+import com.ayasheta.pulsesmartgym.core.model.motion.PhysicalImuExerciseCatalog
+import com.ayasheta.pulsesmartgym.core.model.motion.ScopedCalibrationRecord
 import com.ayasheta.pulsesmartgym.core.model.workout.PlanExerciseDraft
 import com.ayasheta.pulsesmartgym.core.model.workout.PlannedSetDraft
 import com.ayasheta.pulsesmartgym.core.model.workout.WorkoutPlanDraft
-import com.ayasheta.pulsesmartgym.feature.device.calibration.CalibrationWorkflowViewModel
 import com.ayasheta.pulsesmartgym.feature.session.execution.SetExecutionPhase
 import com.ayasheta.pulsesmartgym.feature.session.execution.SetExecutionScreen
 import com.ayasheta.pulsesmartgym.feature.session.execution.SetExecutionUiState
@@ -154,20 +156,6 @@ class V2_1CompleteProductIntegrationTest {
                     ),
                 )
 
-                val calVm = CalibrationWorkflowViewModel(
-                    deviceRepository = deviceRepo,
-                    calibrationRepository = isolated.container.calibrationRepository,
-                    authRepository = isolated.container.authRepository,
-                    initialExerciseId = "ex_cable_row",
-                    qualityConfig = CalibrationQualityConfig(
-                        minAssessmentSamples = 10,
-                        productionCaptureSamples = 15,
-                        minCaptureDurationUs = 100_000L,
-                    ),
-                    physicalMeasurementCoordinator = coordinator,
-                    lockExerciseSelection = true,
-                )
-
                 val responderJob = launch {
                     rawTransport.writtenCommands.first { it.isNotEmpty() && it[0] == 0x01.toByte() }
                     rawTransport.emit(
@@ -187,43 +175,32 @@ class V2_1CompleteProductIntegrationTest {
                     )
                 }
 
-                val captureJob = launch {
-                    calVm.uiState.first { it.holdStillStatusText.contains("capturing", ignoreCase = true) }
-                    delay(40)
-                    val stationary = (0 until 35).map { i ->
-                        doubleArrayOf(200_000.0 + i * 10_000.0, 0.0, 0.0, 9.80665)
+                deviceRepo.sendCommand(PulseImuCommand.CAL)
+                for (warmup in 0 until 2) {
+                    val warmupBatch = (0 until 5).map { j ->
+                        doubleArrayOf(50_000.0 + (warmup * 5 + j) * 10_000.0, 0.0, 0.0, 9.80665)
                     }
-                    stationary.chunked(5).forEach { batch ->
-                        rawTransport.emit(
-                            BleTransportEvent.NotificationReceived(
-                                BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
-                                encodeBatch(seq++, batch),
-                                connectionToken = 1L,
-                            ),
-                        )
-                        delay(15)
+                    rawTransport.emit(
+                        BleTransportEvent.NotificationReceived(
+                            BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
+                            encodeBatch(seq++, warmupBatch),
+                            connectionToken = 1L,
+                        ),
+                    )
+                }
+                delay(30)
+                val capturedSamples = mutableListOf<com.ayasheta.pulsesmartgym.core.model.device.ImuSample>()
+                val collectJob = launch {
+                    deviceRepo.imuSamples.collect { s ->
+                        if (s.quality.gyroCalApplied && !s.quality.imuError) {
+                            capturedSamples.add(s)
+                        }
                     }
                 }
-
-                calVm.uiState.first {
-                    it.isPhysicalBleConnected && it.isStatusValidated && it.isImuHealthy && it.isStreamFresh
+                val stationary = (0 until 35).map { i ->
+                    doubleArrayOf(200_000.0 + i * 10_000.0, 0.0, 0.0, 9.80665)
                 }
-                calVm.proceedToHoldStill()
-                kotlinx.coroutines.withTimeout(12_000) {
-                    calVm.uiState.first { it.stage == CalibrationWorkflowStage.MOTION_CHECK && it.savedRecord != null }
-                }
-                responderJob.cancel()
-                captureJob.cancel()
-
-                // Item 8: Before Motion Check passes, runtime readiness MUST still be CalibrationRequired!
-                assertTrue(
-                    "Runtime placement must NOT be confirmed before Motion Check passes",
-                    coordinator.resolveReadiness(ownerId, "ex_cable_row") is PhysicalReadinessResult.CalibrationRequired,
-                )
-
-                // Emit 1 practice linear cycle for Motion Check
-                val practiceCycle = buildLinearCycles(startTsUs = 700_000L, cycles = 1, horizontal = true)
-                practiceCycle.chunked(5).forEach { batch ->
+                stationary.chunked(5).forEach { batch ->
                     rawTransport.emit(
                         BleTransportEvent.NotificationReceived(
                             BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
@@ -231,11 +208,54 @@ class V2_1CompleteProductIntegrationTest {
                             connectionToken = 1L,
                         ),
                     )
-                    delay(5)
+                    delay(15)
                 }
-                kotlinx.coroutines.withTimeout(12_000) {
-                    calVm.uiState.first { it.motionCheckPassed && it.isReadyForMeasurement }
+                kotlinx.coroutines.withTimeout(3_000) {
+                    while (capturedSamples.size < 15) delay(20)
                 }
+                collectJob.cancel()
+                responderJob.cancel()
+
+                // Before placement confirmation, runtime readiness MUST still be CalibrationRequired!
+                assertTrue(
+                    "Runtime placement must NOT be confirmed before setup completes",
+                    coordinator.resolveReadiness(ownerId, "ex_cable_row") is PhysicalReadinessResult.CalibrationRequired,
+                )
+
+                val entry = PhysicalImuExerciseCatalog.findEntry("ex_cable_row")!!
+                val baseline = CalibrationQualityValidator.computeStationaryBaseline(
+                    samples = capturedSamples,
+                    placement = entry.profile!!.placement,
+                )
+                val record = ScopedCalibrationRecord(
+                    ownerId = ownerId,
+                    deviceId = pod.id,
+                    firmwareSignature = "PULSE_IMU_V1|whoAmI=106",
+                    exerciseId = entry.exerciseId,
+                    profileId = entry.profile!!.profileId,
+                    profileVersion = entry.profile!!.profileVersion,
+                    placement = entry.profile!!.placement,
+                    mountingOrientation = MountingOrientation.IDENTITY,
+                    gyroBiasXDps = baseline.calibrationState.gyroBiasXDps,
+                    gyroBiasYDps = baseline.calibrationState.gyroBiasYDps,
+                    gyroBiasZDps = baseline.calibrationState.gyroBiasZDps,
+                    referenceRollDeg = baseline.coordinateTransform.referenceRollDeg,
+                    referencePitchDeg = baseline.coordinateTransform.referencePitchDeg,
+                    confidence = baseline.report.confidence,
+                    calibrationRevision = 1L,
+                    calibratedAtEpochMs = System.currentTimeMillis(),
+                )
+                isolated.container.calibrationRepository.saveValidCalibration(record)
+                coordinator.confirmPlacementForCurrentSession(
+                    ownerId = ownerId,
+                    deviceId = pod.id,
+                    profileId = record.profileId,
+                    profileVersion = record.profileVersion,
+                    placement = record.placement,
+                    calibrationRevision = record.calibrationRevision,
+                    motionFamily = entry.profile!!.motionFamily,
+                    record = record,
+                )
 
                 // Now runtime readiness MUST be Ready!
                 assertTrue(coordinator.resolveReadiness(ownerId, "ex_cable_row") is PhysicalReadinessResult.Ready)
@@ -471,20 +491,6 @@ class V2_1CompleteProductIntegrationTest {
                     ),
                 )
 
-                val calVm = CalibrationWorkflowViewModel(
-                    deviceRepository = deviceRepo,
-                    calibrationRepository = isolated.container.calibrationRepository,
-                    authRepository = isolated.container.authRepository,
-                    initialExerciseId = exerciseId,
-                    qualityConfig = CalibrationQualityConfig(
-                        minAssessmentSamples = 10,
-                        productionCaptureSamples = 15,
-                        minCaptureDurationUs = 100_000L,
-                    ),
-                    physicalMeasurementCoordinator = coordinator,
-                    lockExerciseSelection = true,
-                )
-
                 val responderJob = launch {
                     rawTransport.writtenCommands.first { it.isNotEmpty() && it[0] == 0x01.toByte() }
                     rawTransport.emit(
@@ -504,41 +510,32 @@ class V2_1CompleteProductIntegrationTest {
                     )
                 }
 
-                val captureJob = launch {
-                    calVm.uiState.first { it.holdStillStatusText.contains("capturing", ignoreCase = true) }
-                    delay(40)
-                    val stationary = (0 until 35).map { i ->
-                        doubleArrayOf(200_000.0 + i * 10_000.0, 0.0, 0.0, 9.80665)
+                deviceRepo.sendCommand(PulseImuCommand.CAL)
+                for (warmup in 0 until 2) {
+                    val warmupBatch = (0 until 5).map { j ->
+                        doubleArrayOf(50_000.0 + (warmup * 5 + j) * 10_000.0, 0.0, 0.0, 9.80665)
                     }
-                    stationary.chunked(5).forEach { batch ->
-                        rawTransport.emit(
-                            BleTransportEvent.NotificationReceived(
-                                BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
-                                encodeBatch(seq++, batch),
-                                connectionToken = 1L,
-                            ),
-                        )
-                        delay(15)
+                    rawTransport.emit(
+                        BleTransportEvent.NotificationReceived(
+                            BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
+                            encodeBatch(seq++, warmupBatch),
+                            connectionToken = 1L,
+                        ),
+                    )
+                }
+                delay(30)
+                val capturedSamples = mutableListOf<com.ayasheta.pulsesmartgym.core.model.device.ImuSample>()
+                val collectJob = launch {
+                    deviceRepo.imuSamples.collect { s ->
+                        if (s.quality.gyroCalApplied && !s.quality.imuError) {
+                            capturedSamples.add(s)
+                        }
                     }
                 }
-
-                calVm.uiState.first {
-                    it.isPhysicalBleConnected && it.isStatusValidated && it.isImuHealthy && it.isStreamFresh
+                val stationary = (0 until 35).map { i ->
+                    doubleArrayOf(200_000.0 + i * 10_000.0, 0.0, 0.0, 9.80665)
                 }
-                calVm.proceedToHoldStill()
-                kotlinx.coroutines.withTimeout(12_000) {
-                    calVm.uiState.first { it.stage == CalibrationWorkflowStage.MOTION_CHECK && it.savedRecord != null }
-                }
-                responderJob.cancel()
-                captureJob.cancel()
-
-                val preCheckReadiness = coordinator.resolveReadiness(ownerId, exerciseId)
-                assertTrue(
-                    "Runtime placement must NOT be confirmed before Motion Check passes, got $preCheckReadiness",
-                    preCheckReadiness is PhysicalReadinessResult.CalibrationRequired,
-                )
-
-                practiceSamples().chunked(5).forEach { batch ->
+                stationary.chunked(5).forEach { batch ->
                     rawTransport.emit(
                         BleTransportEvent.NotificationReceived(
                             BleProtocolConfig.PULSE_IMU_DATA_CHAR_UUID,
@@ -546,11 +543,54 @@ class V2_1CompleteProductIntegrationTest {
                             connectionToken = 1L,
                         ),
                     )
-                    delay(5)
+                    delay(15)
                 }
-                kotlinx.coroutines.withTimeout(12_000) {
-                    calVm.uiState.first { it.motionCheckPassed && it.isReadyForMeasurement }
+                kotlinx.coroutines.withTimeout(3_000) {
+                    while (capturedSamples.size < 15) delay(20)
                 }
+                collectJob.cancel()
+                responderJob.cancel()
+
+                val preCheckReadiness = coordinator.resolveReadiness(ownerId, exerciseId)
+                assertTrue(
+                    "Runtime placement must NOT be confirmed before setup completes, got $preCheckReadiness",
+                    preCheckReadiness is PhysicalReadinessResult.CalibrationRequired,
+                )
+
+                val entry = PhysicalImuExerciseCatalog.findEntry(exerciseId)!!
+                val baseline = CalibrationQualityValidator.computeStationaryBaseline(
+                    samples = capturedSamples,
+                    placement = entry.profile!!.placement,
+                )
+                val record = ScopedCalibrationRecord(
+                    ownerId = ownerId,
+                    deviceId = pod.id,
+                    firmwareSignature = "PULSE_IMU_V1|whoAmI=106",
+                    exerciseId = entry.exerciseId,
+                    profileId = entry.profile!!.profileId,
+                    profileVersion = entry.profile!!.profileVersion,
+                    placement = entry.profile!!.placement,
+                    mountingOrientation = MountingOrientation.IDENTITY,
+                    gyroBiasXDps = baseline.calibrationState.gyroBiasXDps,
+                    gyroBiasYDps = baseline.calibrationState.gyroBiasYDps,
+                    gyroBiasZDps = baseline.calibrationState.gyroBiasZDps,
+                    referenceRollDeg = baseline.coordinateTransform.referenceRollDeg,
+                    referencePitchDeg = baseline.coordinateTransform.referencePitchDeg,
+                    confidence = baseline.report.confidence,
+                    calibrationRevision = 1L,
+                    calibratedAtEpochMs = System.currentTimeMillis(),
+                )
+                isolated.container.calibrationRepository.saveValidCalibration(record)
+                coordinator.confirmPlacementForCurrentSession(
+                    ownerId = ownerId,
+                    deviceId = pod.id,
+                    profileId = record.profileId,
+                    profileVersion = record.profileVersion,
+                    placement = record.placement,
+                    calibrationRevision = record.calibrationRevision,
+                    motionFamily = entry.profile!!.motionFamily,
+                    record = record,
+                )
                 assertTrue(coordinator.resolveReadiness(ownerId, exerciseId) is PhysicalReadinessResult.Ready)
             }
 
