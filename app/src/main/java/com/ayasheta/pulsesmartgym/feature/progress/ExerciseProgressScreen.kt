@@ -362,38 +362,114 @@ private fun PerformanceTabContent(
         // Weight Progression Chart
         item(key = "weight_chart") {
             val weightPoints = analytics.sessionPoints.filter { it.maxWeightKg != null }.takeLast(8)
-            SessionTrendBarCard(
+            val unitLabel = unit.name.lowercase()
+            ProgressionChartCard(
                 title = "Weight Progression",
                 subtitle = weightPoints.lastOrNull()?.maxWeightKg?.let {
                     "Latest: ${SessionUiMapper.formatWeightLoad(WeightLoad.fromKilograms(it), unit) ?: "—"}"
                 } ?: "No load recorded",
-                emptyMessage = "Log weight on your sets to see weight progression.",
-                items = weightPoints.map { pt ->
-                    val label = Instant.ofEpochMilli(pt.timestampEpochMs).atZone(ZoneId.systemDefault()).toLocalDate().format(dateFmt)
-                    label to (pt.maxWeightKg ?: 0.0)
+                points = weightPoints.map { pt ->
+                    val kg = pt.maxWeightKg ?: 0.0
+                    val displayValue = if (unit == WeightUnit.LBS) kg * 2.20462262185 else kg
+                    val dateLabel = Instant.ofEpochMilli(pt.timestampEpochMs).atZone(ZoneId.systemDefault()).toLocalDate().format(dateFmt)
+                    ChartPointUiModel(
+                        label = dateLabel,
+                        value = displayValue,
+                        formattedValue = SessionUiMapper.formatWeightLoad(WeightLoad.fromKilograms(kg), unit) ?: "—",
+                        detailLabel = "$dateLabel • ${pt.workoutName}",
+                    )
                 },
-                barColor = WorkoutPalette.PrimaryCoral,
+                chartKind = PulseChartKind.LINE,
+                accentColor = WorkoutPalette.PrimaryCoral,
+                yAxisUnit = unitLabel,
+                emptyMessage = "Log weight on your sets to see weight progression.",
+                testTag = "ex_progress_weight_chart",
             )
         }
 
         // Training Volume Progression Chart
         item(key = "volume_chart") {
             val volPoints = analytics.sessionPoints.filter { it.volumeMeasured }.takeLast(8)
-            SessionTrendBarCard(
+            val unitLabel = unit.name.lowercase()
+            ProgressionChartCard(
                 title = "Training Volume Progression",
-                subtitle = "${SessionUiMapper.formatVolumeNumber(analytics.totalVolumeKg, unit)} ${unit.name.lowercase()} total",
-                emptyMessage = "No measured training volume recorded yet.",
-                items = volPoints.map { pt ->
-                    val label = Instant.ofEpochMilli(pt.timestampEpochMs).atZone(ZoneId.systemDefault()).toLocalDate().format(dateFmt)
-                    label to pt.volumeKg
+                subtitle = "${SessionUiMapper.formatVolumeNumber(analytics.totalVolumeKg, unit)} $unitLabel total",
+                points = volPoints.map { pt ->
+                    val displayValue = if (unit == WeightUnit.LBS) pt.volumeKg * 2.20462262185 else pt.volumeKg
+                    val dateLabel = Instant.ofEpochMilli(pt.timestampEpochMs).atZone(ZoneId.systemDefault()).toLocalDate().format(dateFmt)
+                    ChartPointUiModel(
+                        label = dateLabel,
+                        value = displayValue,
+                        formattedValue = "${SessionUiMapper.formatVolumeNumber(pt.volumeKg, unit)} $unitLabel",
+                        detailLabel = "$dateLabel • ${pt.workoutName}",
+                    )
                 },
-                barColor = Color(0xFF1B8A5A),
+                chartKind = PulseChartKind.BAR,
+                accentColor = Color(0xFF1B8A5A),
+                yAxisUnit = unitLabel,
+                emptyMessage = "No measured training volume recorded yet.",
+                testTag = "ex_progress_volume_chart",
             )
         }
 
         // Sensor-Derived Movement Analytics
         item(key = "sensor_metrics") {
             SensorMovementMetricsCard(analytics = analytics)
+        }
+
+        // Sensor ROM or Rep Duration Progression Chart (when sensor session points exist)
+        val romSessionPoints = if (analytics.romSupported) {
+            analytics.sessionPoints.filter { it.averageRomDeg != null }.takeLast(8)
+        } else {
+            emptyList()
+        }
+        if (romSessionPoints.isNotEmpty()) {
+            item(key = "sensor_rom_chart") {
+                ProgressionChartCard(
+                    title = "Range of Motion Progression",
+                    subtitle = analytics.averageRomDeg?.let { "Avg: ${it.toInt()}°" } ?: "Sensor ROM",
+                    points = romSessionPoints.map { pt ->
+                        val rom = pt.averageRomDeg ?: 0.0
+                        val dateLabel = Instant.ofEpochMilli(pt.timestampEpochMs).atZone(ZoneId.systemDefault()).toLocalDate().format(dateFmt)
+                        ChartPointUiModel(
+                            label = dateLabel,
+                            value = rom,
+                            formattedValue = String.format(Locale.US, "%.1f°", rom),
+                            detailLabel = "$dateLabel • ${pt.workoutName}",
+                        )
+                    },
+                    chartKind = PulseChartKind.LINE,
+                    accentColor = Color(0xFF2563EB),
+                    yAxisUnit = "°",
+                    emptyMessage = "Connect your PULSE sensor during sets to track ROM progression.",
+                    testTag = "ex_progress_rom_chart",
+                )
+            }
+        } else {
+            val durSessionPoints = analytics.sessionPoints.filter { it.averageRepDurationMs != null }.takeLast(8)
+            if (durSessionPoints.isNotEmpty()) {
+                item(key = "sensor_tempo_chart") {
+                    ProgressionChartCard(
+                        title = "Rep Duration Progression",
+                        subtitle = analytics.averageRepDurationMs?.let { "Avg: ${formatDurationSec(it)}" } ?: "Sensor Tempo",
+                        points = durSessionPoints.map { pt ->
+                            val sec = (pt.averageRepDurationMs ?: 0L) / 1000.0
+                            val dateLabel = Instant.ofEpochMilli(pt.timestampEpochMs).atZone(ZoneId.systemDefault()).toLocalDate().format(dateFmt)
+                            ChartPointUiModel(
+                                label = dateLabel,
+                                value = sec,
+                                formattedValue = formatDurationSec(pt.averageRepDurationMs ?: 0L),
+                                detailLabel = "$dateLabel • ${pt.workoutName}",
+                            )
+                        },
+                        chartKind = PulseChartKind.LINE,
+                        accentColor = Color(0xFF2563EB),
+                        yAxisUnit = "s",
+                        emptyMessage = "Connect your PULSE sensor during sets to track rep duration.",
+                        testTag = "ex_progress_duration_chart",
+                    )
+                }
+            }
         }
 
         // Full vs Partial Rep Distribution
@@ -609,93 +685,6 @@ private fun RepDistributionCard(analytics: ExerciseProgressDetailAnalytics) {
                     color = WorkoutPalette.TextMuted,
                 ),
             )
-        }
-    }
-}
-
-@Composable
-private fun SessionTrendBarCard(
-    title: String,
-    subtitle: String,
-    emptyMessage: String,
-    items: List<Pair<String, Double>>,
-    barColor: Color,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color.White)
-            .border(BorderStroke(1.dp, WorkoutPalette.CardBorder), RoundedCornerShape(16.dp))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BasicText(
-                text = title,
-                style = PulseTheme.typography.cardTitle.copy(
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = WorkoutPalette.TextPrimary,
-                ),
-            )
-            BasicText(
-                text = subtitle,
-                style = PulseTheme.typography.label.copy(
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = barColor,
-                ),
-            )
-        }
-
-        if (items.isEmpty()) {
-            BasicText(
-                text = emptyMessage,
-                style = PulseTheme.typography.contentSecondary.copy(
-                    fontSize = 13.sp,
-                    color = WorkoutPalette.TextMuted,
-                ),
-            )
-        } else {
-            val maxVal = items.maxOf { it.second }.coerceAtLeast(1.0)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(96.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                items.forEach { (label, value) ->
-                    val frac = if (value <= 0.0) 0.05f else (value / maxVal).toFloat().coerceIn(0.10f, 1f)
-                    Column(
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        verticalArrangement = Arrangement.Bottom,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.55f)
-                                .fillMaxHeight(frac)
-                                .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
-                                .background(barColor),
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        BasicText(
-                            text = label,
-                            maxLines = 1,
-                            style = PulseTheme.typography.label.copy(
-                                fontSize = 10.sp,
-                                color = WorkoutPalette.TextMuted,
-                            ),
-                        )
-                    }
-                }
-            }
         }
     }
 }

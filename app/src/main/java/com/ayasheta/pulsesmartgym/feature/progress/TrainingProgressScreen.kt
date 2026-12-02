@@ -45,7 +45,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ayasheta.pulsesmartgym.core.designsystem.component.button.Button as PulsePrimaryButton
 import com.ayasheta.pulsesmartgym.core.designsystem.component.progress.PulseLoadingIndicator
 import com.ayasheta.pulsesmartgym.core.designsystem.theme.PulseTheme
+import com.ayasheta.pulsesmartgym.core.model.common.WeightUnit
 import com.ayasheta.pulsesmartgym.core.model.history.ProgressPeriod
+import com.ayasheta.pulsesmartgym.feature.session.dashboard.SessionUiMapper
 import com.ayasheta.pulsesmartgym.feature.workout.components.WorkoutPalette
 
 @Composable
@@ -423,80 +425,32 @@ private fun VolumeOverTimeCard(
     headerText: String,
     bars: List<VolumeChartBarUiModel>,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color.White)
-            .border(BorderStroke(1.dp, WorkoutPalette.CardBorder), RoundedCornerShape(16.dp))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BasicText(
-                text = "Training Volume",
-                style = PulseTheme.typography.cardTitle.copy(
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = WorkoutPalette.TextPrimary,
-                ),
-            )
-            BasicText(
-                text = headerText,
-                style = PulseTheme.typography.label.copy(
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = WorkoutPalette.PrimaryCoralDark,
-                ),
-            )
-        }
-
-        if (bars.none { it.volumeKg > 0.0 }) {
-            BasicText(
-                text = "No measured training volume in this period.",
-                style = PulseTheme.typography.contentSecondary.copy(fontSize = 13.sp, color = WorkoutPalette.TextMuted),
-            )
+    val unit = if (headerText.contains(" lb", ignoreCase = true)) WeightUnit.LBS else WeightUnit.KG
+    val unitLabel = unit.name.lowercase()
+    val hasVolume = bars.any { it.volumeKg > 0.0 }
+    ProgressionChartCard(
+        title = "Training Volume",
+        subtitle = headerText,
+        points = if (!hasVolume) {
+            emptyList()
         } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(110.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                bars.forEach { bar ->
-                    Column(
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        verticalArrangement = Arrangement.Bottom,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.62f)
-                                .fillMaxHeight(bar.heightFraction)
-                                .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
-                                .background(
-                                    if (bar.volumeKg > 0.0) WorkoutPalette.PrimaryCoral else Color(0xFFEDE9E6),
-                                ),
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        BasicText(
-                            text = bar.label,
-                            maxLines = 1,
-                            style = PulseTheme.typography.label.copy(
-                                fontSize = 10.sp,
-                                color = WorkoutPalette.TextMuted,
-                            ),
-                        )
-                    }
-                }
+            bars.map { bar ->
+                val displayValue = if (unit == WeightUnit.LBS) bar.volumeKg * 2.20462262185 else bar.volumeKg
+                ChartPointUiModel(
+                    label = bar.label,
+                    value = displayValue,
+                    formattedValue = "${SessionUiMapper.formatVolumeNumber(bar.volumeKg, unit)} $unitLabel",
+                    detailLabel = bar.label,
+                )
             }
-        }
-    }
+        },
+        chartKind = PulseChartKind.BAR,
+        accentColor = WorkoutPalette.PrimaryCoral,
+        yAxisUnit = unitLabel,
+        emptyMessage = "No measured training volume in this period.",
+        requireMultipleForProgression = false,
+        testTag = "progress_volume_chart",
+    )
 }
 
 @Composable
@@ -504,72 +458,31 @@ private fun ConsistencyChartCard(
     headerText: String,
     bars: List<ConsistencyBarUiModel>,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color.White)
-            .border(BorderStroke(1.dp, WorkoutPalette.CardBorder), RoundedCornerShape(16.dp))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BasicText(
-                text = "Workout Consistency",
-                style = PulseTheme.typography.cardTitle.copy(
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = WorkoutPalette.TextPrimary,
-                ),
-            )
-            BasicText(
-                text = headerText,
-                style = PulseTheme.typography.label.copy(
-                    fontSize = 12.sp,
-                    color = WorkoutPalette.TextMuted,
-                ),
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(84.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            bars.forEach { bar ->
-                Column(
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                    verticalArrangement = Arrangement.Bottom,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.62f)
-                            .fillMaxHeight(bar.heightFraction)
-                            .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
-                            .background(
-                                if (bar.workoutCount > 0) Color(0xFF1B8A5A) else Color(0xFFEDE9E6),
-                            ),
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    BasicText(
-                        text = bar.label,
-                        maxLines = 1,
-                        style = PulseTheme.typography.label.copy(
-                            fontSize = 10.sp,
-                            color = WorkoutPalette.TextMuted,
-                        ),
-                    )
-                }
+    val hasWorkouts = bars.any { it.workoutCount > 0 }
+    ProgressionChartCard(
+        title = "Workout Consistency",
+        subtitle = headerText,
+        points = if (!hasWorkouts) {
+            emptyList()
+        } else {
+            bars.map { bar ->
+                val unitWord = if (bar.workoutCount == 1) "workout" else "workouts"
+                ChartPointUiModel(
+                    label = bar.label,
+                    value = bar.workoutCount.toDouble(),
+                    formattedValue = "${bar.workoutCount} $unitWord",
+                    detailLabel = bar.label,
+                )
             }
-        }
-    }
+        },
+        chartKind = PulseChartKind.BAR,
+        accentColor = Color(0xFF1B8A5A),
+        yAxisUnit = "",
+        emptyMessage = "No completed workouts in this period.",
+        requireMultipleForProgression = false,
+        yAxisIntegerTicks = true,
+        testTag = "progress_consistency_chart",
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
