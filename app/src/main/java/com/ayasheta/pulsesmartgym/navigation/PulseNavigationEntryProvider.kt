@@ -119,6 +119,7 @@ import com.ayasheta.pulsesmartgym.navigation.route.EditProfile
 import com.ayasheta.pulsesmartgym.navigation.route.EditWorkoutPlan
 import com.ayasheta.pulsesmartgym.navigation.route.ExerciseDetails
 import com.ayasheta.pulsesmartgym.navigation.route.ExercisePicker
+import com.ayasheta.pulsesmartgym.navigation.route.ExerciseProgress
 import com.ayasheta.pulsesmartgym.navigation.route.ForgotPassword
 import com.ayasheta.pulsesmartgym.navigation.route.HardwareDiagnostics
 import com.ayasheta.pulsesmartgym.navigation.route.HistoryTab
@@ -429,6 +430,27 @@ fun rememberPulseEntryProvider(
         com.ayasheta.pulsesmartgym.feature.progress.TrainingProgressScreen(
             viewModel = viewModel,
             onStartWorkoutClick = { navigator.selectTab(PulseTab.WORKOUTS) },
+            onExerciseProgressClick = { exerciseKey ->
+                navigator.navigate(ExerciseProgress(exerciseKey = exerciseKey))
+            },
+        )
+    }
+
+    entry<ExerciseProgress> { key ->
+        val viewModel: com.ayasheta.pulsesmartgym.feature.progress.ExerciseProgressViewModel = viewModel(
+            key = "exercise_progress_${key.exerciseKey}",
+        ) {
+            com.ayasheta.pulsesmartgym.feature.progress.ExerciseProgressViewModel(
+                exerciseKey = key.exerciseKey,
+                authRepository = dataContainer.authRepository,
+                workoutHistoryRepository = dataContainer.workoutHistoryRepository,
+                userPreferencesRepository = dataContainer.userPreferencesRepository,
+                exerciseNoteRepository = dataContainer.exerciseNoteRepository,
+            )
+        }
+        com.ayasheta.pulsesmartgym.feature.progress.ExerciseProgressScreen(
+            viewModel = viewModel,
+            onBackClick = { navigator.navigateBack() },
         )
     }
 
@@ -880,6 +902,7 @@ fun rememberPulseEntryProvider(
                     workoutSessionRepository = scopedContainer.workoutSessionRepository,
                     userPreferencesRepository = scopedContainer.userPreferencesRepository,
                     isDemoEnvironment = key.environment == com.ayasheta.pulsesmartgym.core.model.device.ExecutionEnvironmentKind.DEMO,
+                    exerciseNoteRepository = scopedContainer.exerciseNoteRepository,
                 )
             }
             WorkoutResultScreen(
@@ -918,6 +941,7 @@ fun rememberPulseEntryProvider(
                     workoutSessionRepository = scopedContainer.workoutSessionRepository,
                     userPreferencesRepository = scopedContainer.userPreferencesRepository,
                     isDemoEnvironment = key.environment == com.ayasheta.pulsesmartgym.core.model.device.ExecutionEnvironmentKind.DEMO,
+                    exerciseNoteRepository = scopedContainer.exerciseNoteRepository,
                 )
             }
             WorkoutResultScreen(

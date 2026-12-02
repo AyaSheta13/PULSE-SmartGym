@@ -1,43 +1,36 @@
 package com.ayasheta.pulsesmartgym.feature.progress
 
-import com.ayasheta.pulsesmartgym.core.model.history.ExercisePerformanceTrendSummary
+import androidx.annotation.DrawableRes
+import com.ayasheta.pulsesmartgym.core.model.history.ProgressPeriod
 
 data class ProgressMetricCardUiModel(
     val title: String,
     val primaryValue: String,
     val primaryUnit: String,
-    val deltaText: String,
-    val deltaTone: DeltaTone,
+    val subtitleText: String,
 )
 
-enum class DeltaTone {
-    POSITIVE,
-    NEGATIVE,
-    NEUTRAL,
-}
-
-data class WeeklyVolumeBarUiModel(
-    val dayIndex: Int,
-    val dayLabel: String,
-    val fullDayName: String,
+data class VolumeChartBarUiModel(
+    val label: String,
     val volumeKg: Double,
     val heightFraction: Float,
-    val isHighlighted: Boolean,
     val isMeasured: Boolean,
-    val accessibilityText: String,
 )
 
-data class PersonalRecordRowUiModel(
+data class ConsistencyBarUiModel(
+    val label: String,
+    val workoutCount: Int,
+    val heightFraction: Float,
+)
+
+data class ExerciseProgressRowUiModel(
     val exerciseKey: String,
     val exerciseName: String,
-    val dateLabel: String,
-    val weightLabel: String,
-    val detailLabel: String,
-)
-
-data class WeekOptionUiModel(
-    val weekOffset: Int,
-    val label: String,
+    @param:DrawableRes val thumbnailRes: Int,
+    val weightSummaryLabel: String,
+    val sensorMetricLabel: String?,
+    val progressionLabel: String?,
+    val sessionsCountLabel: String,
 )
 
 sealed interface TrainingProgressUiState {
@@ -47,16 +40,17 @@ sealed interface TrainingProgressUiState {
     data object Empty : TrainingProgressUiState
 
     data class Populated(
-        val selectedWeekOffset: Int,
-        val weekBadgeLabel: String,
-        val weekOptions: List<WeekOptionUiModel>,
+        val selectedPeriod: ProgressPeriod,
+        val periodBadgeLabel: String,
         val workoutsCard: ProgressMetricCardUiModel,
         val volumeCard: ProgressMetricCardUiModel,
-        val setsCard: ProgressMetricCardUiModel,
-        val avgDurationCard: ProgressMetricCardUiModel,
-        val chartHeaderVolumeText: String,
-        val bars: List<WeeklyVolumeBarUiModel>,
-        val personalRecords: List<PersonalRecordRowUiModel>,
-        val performanceTrends: List<ExercisePerformanceTrendSummary> = emptyList(),
+        val totalRepsCard: ProgressMetricCardUiModel,
+        val sensorRepsCard: ProgressMetricCardUiModel,
+        val volumeChartHeader: String,
+        val volumeBars: List<VolumeChartBarUiModel>,
+        val consistencyChartHeader: String,
+        val consistencyBars: List<ConsistencyBarUiModel>,
+        val exerciseProgressCards: List<ExerciseProgressRowUiModel>,
+        val isDemoEnvironment: Boolean = false,
     ) : TrainingProgressUiState
 }

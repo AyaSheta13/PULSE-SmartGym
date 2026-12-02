@@ -20,3 +20,6 @@ data class ExercisePicker(
 
 @Serializable
 data class ExerciseDetails(val exerciseId: String) : NavKey
+
+@Serializable
+data class ExerciseProgress(val exerciseKey: String) : NavKey

@@ -64,6 +64,7 @@ open class PulseDataContainer(
             PulseDatabase.MIGRATION_5_6,
             PulseDatabase.MIGRATION_6_7,
             PulseDatabase.MIGRATION_7_8,
+            PulseDatabase.MIGRATION_8_9,
         ).build()
     }
 
@@ -163,6 +164,12 @@ open class PulseDataContainer(
 
     open val calibrationRepository: CalibrationRepository by lazy {
         RoomCalibrationRepository(database.calibrationDao())
+    }
+
+    open val exerciseNoteRepository: com.ayasheta.pulsesmartgym.core.model.history.ExerciseNoteRepository by lazy {
+        com.ayasheta.pulsesmartgym.core.data.repository.history.RoomExerciseNoteRepository(
+            database.exerciseNoteDao(),
+        )
     }
 
     open val physicalMeasurementCoordinator: PhysicalMeasurementCoordinator by lazy {

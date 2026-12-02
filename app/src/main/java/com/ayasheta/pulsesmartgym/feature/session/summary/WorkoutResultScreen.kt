@@ -26,6 +26,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +61,7 @@ fun WorkoutResultScreen(
         uiState = uiState,
         onBackToHome = onBackToHome,
         onViewHistory = onViewHistory,
+        onAddExerciseNote = viewModel::addExerciseNote,
         modifier = modifier,
     )
 }
@@ -68,6 +72,7 @@ fun WorkoutResultScreenContent(
     onBackToHome: () -> Unit,
     modifier: Modifier = Modifier,
     onViewHistory: (() -> Unit)? = null,
+    onAddExerciseNote: ((exerciseKey: String, planName: String, content: String) -> Unit)? = null,
 ) {
     val renderInWindow = LocalRenderModalsInWindow.current
     Column(
@@ -144,6 +149,21 @@ fun WorkoutResultScreenContent(
                 }
             }
             is WorkoutResultUiState.Loaded -> {
+                var noteTargetExercise by remember { mutableStateOf<ResultExerciseBreakdownUiModel?>(null) }
+
+                noteTargetExercise?.let { target ->
+                    com.ayasheta.pulsesmartgym.feature.progress.ExerciseNoteEditorDialog(
+                        title = "Note: ${target.exerciseName}",
+                        initialContent = "",
+                        sessionOptions = emptyList(),
+                        onDismiss = { noteTargetExercise = null },
+                        onSave = { content, _ ->
+                            onAddExerciseNote?.invoke(target.exerciseKey, uiState.planName, content)
+                            noteTargetExercise = null
+                        },
+                    )
+                }
+
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
@@ -452,20 +472,44 @@ fun WorkoutResultScreenContent(
                                             }
                                         }
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Color(0xFFF6F3F2))
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        BasicText(
-                                            text = item.modeBadgeText,
-                                            style = PulseTheme.typography.contentPrimary.copy(
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = Color(0xFF5A5754),
-                                            ),
-                                        )
+                                        if (!item.isSkipped && onAddExerciseNote != null) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(WorkoutPalette.PrimaryCoralTint)
+                                                    .clickable { noteTargetExercise = item }
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    .testTag("button_summary_add_note_${item.exerciseKey}"),
+                                            ) {
+                                                BasicText(
+                                                    text = "+ Note",
+                                                    style = PulseTheme.typography.contentPrimary.copy(
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = WorkoutPalette.PrimaryCoralDark,
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Color(0xFFF6F3F2))
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        ) {
+                                            BasicText(
+                                                text = item.modeBadgeText,
+                                                style = PulseTheme.typography.contentPrimary.copy(
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = Color(0xFF5A5754),
+                                                ),
+                                            )
+                                        }
                                     }
                                 }
                             }

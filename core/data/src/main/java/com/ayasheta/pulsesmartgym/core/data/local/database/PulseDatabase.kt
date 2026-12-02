@@ -8,6 +8,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.ayasheta.pulsesmartgym.core.data.local.database.converter.PulseTypeConverters
 import com.ayasheta.pulsesmartgym.core.data.local.database.dao.CalibrationDao
 import com.ayasheta.pulsesmartgym.core.data.local.database.dao.ExerciseDao
+import com.ayasheta.pulsesmartgym.core.data.local.database.dao.ExerciseNoteDao
 import com.ayasheta.pulsesmartgym.core.data.local.database.dao.LocalAccountDao
 import com.ayasheta.pulsesmartgym.core.data.local.database.dao.OwnerSeedStateDao
 import com.ayasheta.pulsesmartgym.core.data.local.database.dao.UserProfileDao
@@ -15,6 +16,7 @@ import com.ayasheta.pulsesmartgym.core.data.local.database.dao.WorkoutPlanDao
 import com.ayasheta.pulsesmartgym.core.data.local.database.dao.WorkoutSessionDao
 import com.ayasheta.pulsesmartgym.core.data.local.database.entity.CalibrationRecordEntity
 import com.ayasheta.pulsesmartgym.core.data.local.database.entity.ExerciseEntity
+import com.ayasheta.pulsesmartgym.core.data.local.database.entity.ExerciseNoteEntity
 import com.ayasheta.pulsesmartgym.core.data.local.database.entity.LocalAccountEntity
 import com.ayasheta.pulsesmartgym.core.data.local.database.entity.OwnerSeedStateEntity
 import com.ayasheta.pulsesmartgym.core.data.local.database.entity.PerformedSetEntity
@@ -44,8 +46,9 @@ import com.ayasheta.pulsesmartgym.core.data.local.database.entity.WorkoutSession
         UserProfileEntity::class,
         OwnerSeedStateEntity::class,
         CalibrationRecordEntity::class,
+        ExerciseNoteEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 @TypeConverters(PulseTypeConverters::class)
@@ -57,6 +60,7 @@ abstract class PulseDatabase : RoomDatabase() {
     abstract fun userProfileDao(): UserProfileDao
     abstract fun ownerSeedStateDao(): OwnerSeedStateDao
     abstract fun calibrationDao(): CalibrationDao
+    abstract fun exerciseNoteDao(): ExerciseNoteDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -197,6 +201,29 @@ abstract class PulseDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `trackingStrategy` TEXT DEFAULT NULL")
                 db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `confidence` REAL DEFAULT NULL")
                 db.execSQL("ALTER TABLE `rep_records` ADD COLUMN `qualityNote` TEXT DEFAULT NULL")
+            }
+        }
+
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `exercise_notes` (
+                        `id` TEXT NOT NULL,
+                        `ownerProfileId` TEXT NOT NULL,
+                        `exerciseKey` TEXT NOT NULL,
+                        `sessionId` TEXT,
+                        `sessionTitleSnapshot` TEXT,
+                        `content` TEXT NOT NULL,
+                        `createdAtEpochMs` INTEGER NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_exercise_notes_ownerProfileId_exerciseKey` ON `exercise_notes` (`ownerProfileId`, `exerciseKey`)",
+                )
             }
         }
     }

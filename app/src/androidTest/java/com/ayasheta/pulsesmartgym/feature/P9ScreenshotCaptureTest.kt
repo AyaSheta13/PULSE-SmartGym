@@ -94,9 +94,9 @@ class P9ScreenshotCaptureTest {
         val detailsPartial = SessionDetailsViewModel.mapToLoaded(partialSession, WeightUnit.KG, today, zone)
         val populatedProgress = ProgressUiMapper.mapToUiState(
             sessions = listOf(completeSession, secondSession, thirdSession),
-            weeklyTarget = 4,
             unit = WeightUnit.KG,
-            selectedWeekOffset = 0,
+            selectedPeriod = com.ayasheta.pulsesmartgym.core.model.history.ProgressPeriod.WEEK,
+            includeSimulated = false,
             today = today,
             zoneId = zone,
         )
@@ -150,7 +150,8 @@ class P9ScreenshotCaptureTest {
                                 TrainingProgressScreenContent(
                                     uiState = state,
                                     onStartWorkoutClick = {},
-                                    onSelectWeekOffset = {},
+                                    onSelectPeriod = {},
+                                    onExerciseProgressClick = {},
                                     onRetryClick = {},
                                     modifier = Modifier.weight(1f),
                                 )

@@ -3,6 +3,7 @@ package com.ayasheta.pulsesmartgym.feature.progress
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.ayasheta.pulsesmartgym.core.model.history.ProgressPeriod
 import com.ayasheta.pulsesmartgym.core.model.profile.AuthState
 import com.ayasheta.pulsesmartgym.core.model.repository.AuthRepository
 import com.ayasheta.pulsesmartgym.core.model.repository.UserPreferencesRepository
@@ -34,13 +35,15 @@ class TrainingProgressViewModel(
     private val isDemoEnvironment: Boolean = false,
 ) : ViewModel() {
 
-    private val weekOffsetKey = "progress_selected_week_offset"
+    private val periodKey = "progress_selected_period"
 
     private val _uiState = MutableStateFlow<TrainingProgressUiState>(TrainingProgressUiState.Loading)
     val uiState: StateFlow<TrainingProgressUiState> = _uiState.asStateFlow()
 
-    private val selectedWeekOffsetFlow = MutableStateFlow(
-        (savedStateHandle.get<Int>(weekOffsetKey) ?: 0).coerceAtLeast(0),
+    private val selectedPeriodFlow = MutableStateFlow(
+        savedStateHandle.get<String>(periodKey)?.let { raw ->
+            ProgressPeriod.entries.firstOrNull { it.name == raw }
+        } ?: ProgressPeriod.WEEK,
     )
     private val refreshTrigger = MutableStateFlow(0)
 
@@ -48,10 +51,13 @@ class TrainingProgressViewModel(
         observeProgress()
     }
 
-    fun selectWeekOffset(offset: Int) {
-        val safe = offset.coerceIn(0, 4)
-        savedStateHandle[weekOffsetKey] = safe
-        selectedWeekOffsetFlow.value = safe
+    fun selectPeriod(period: ProgressPeriod) {
+        savedStateHandle[periodKey] = period.name
+        selectedPeriodFlow.value = period
+    }
+
+    fun selectWeekOffset(@Suppress("UNUSED_PARAMETER") offset: Int) {
+        selectPeriod(ProgressPeriod.WEEK)
     }
 
     fun refresh() {
@@ -77,52 +83,21 @@ class TrainingProgressViewModel(
                             val ownerId = authState.user.id
                             combine(
                                 workoutHistoryRepository.observeFinishedSessions(ownerId),
-                                userProfileRepository.observeProfile(ownerId),
                                 userPreferencesRepository.observePreferences(),
-                                selectedWeekOffsetFlow,
-                            ) { sessions, profile, prefs, weekOffset ->
-                                val mapped = ProgressUiMapper.mapToUiState(
+                                selectedPeriodFlow,
+                            ) { sessions, prefs, period ->
+                                ProgressUiMapper.mapToUiState(
                                     sessions = sessions,
-                                    weeklyTarget = profile?.weeklyWorkouts,
                                     unit = prefs.preferredWeightUnit,
-                                    selectedWeekOffset = weekOffset,
+                                    selectedPeriod = period,
+                                    includeSimulated = isDemoEnvironment,
                                     today = todayProvider(),
                                     zoneId = zoneProvider(),
                                 )
-                                if (mapped is TrainingProgressUiState.Populated) {
-                                    val today = todayProvider()
-                                    val zoneId = zoneProvider()
-                                    val referenceDate = today.minusWeeks(weekOffset.coerceAtLeast(0).toLong())
-                                    val weekStart = referenceDate.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
-                                    val weekStartMs = weekStart.atStartOfDay(zoneId).toInstant().toEpochMilli()
-                                    val weekEndExclusiveMs = weekStart.plusDays(7).atStartOfDay(zoneId).toInstant().toEpochMilli()
-                                    val exerciseKeys = sessions
-                                        .flatMap { it.exercises }
-                                        .map { com.ayasheta.pulsesmartgym.core.model.history.WorkoutPerformanceAnalytics.stableExerciseKey(it) }
-                                        .distinct()
-                                    val trends = exerciseKeys.mapNotNull { exKey ->
-                                        com.ayasheta.pulsesmartgym.core.model.history.WorkoutPerformanceAnalytics
-                                            .calculateExerciseTrends(
-                                                sessions = sessions,
-                                                exerciseKey = exKey,
-                                                includeSimulated = isDemoEnvironment,
-                                                windowStartEpochMs = weekStartMs,
-                                                windowEndExclusiveEpochMs = weekEndExclusiveMs,
-                                            )
-                                            ?.takeIf { it.totalMeasuredReps > 0 }
-                                    }
-                                    mapped.copy(performanceTrends = trends)
-                                } else {
-                                    mapped
-                                }
                             }.onStart {
                                 emit(TrainingProgressUiState.Loading)
                             }.catch { throwable ->
-                                emit(
-                                    TrainingProgressUiState.Error(
-                                        throwable.message ?: "Unable to load training progress.",
-                                    ),
-                                )
+                                emit(TrainingProgressUiState.Error(throwable.message ?: "Unable to load progress."))
                             }
                         }
                     }

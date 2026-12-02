@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -33,21 +34,41 @@ class WorkoutResultViewModel(
     private val workoutSessionRepository: WorkoutSessionRepository,
     private val userPreferencesRepository: UserPreferencesRepository,
     private val isDemoEnvironment: Boolean = false,
+    private val exerciseNoteRepository: com.ayasheta.pulsesmartgym.core.model.history.ExerciseNoteRepository? = null,
 ) : ViewModel() {
+
+    private var activeOwnerId: String? = null
+
+    fun addExerciseNote(exerciseKey: String, planName: String, content: String) {
+        val ownerId = activeOwnerId ?: return
+        val repo = exerciseNoteRepository ?: return
+        viewModelScope.launch {
+            repo.addNote(
+                ownerId = ownerId,
+                exerciseKey = exerciseKey,
+                content = content,
+                sessionId = sessionId,
+                sessionTitleSnapshot = planName,
+            )
+        }
+    }
 
     val uiState: StateFlow<WorkoutResultUiState> = authRepository.observeAuthState()
         .flatMapLatest { authState ->
             when (authState) {
                 AuthState.Initializing -> flowOf(WorkoutResultUiState.Loading)
                 AuthState.Unauthenticated -> flowOf(WorkoutResultUiState.SignedOut)
-                is AuthState.Authenticated -> combine(
-                    workoutSessionRepository.observeSession(authState.user.id, sessionId),
-                    userPreferencesRepository.observePreferences(),
-                ) { session, prefs ->
-                    if (session == null) {
-                        WorkoutResultUiState.Missing("Workout summary not found.")
-                    } else {
-                        mapSessionToResult(session, prefs.preferredWeightUnit, includeSimulated = isDemoEnvironment)
+                is AuthState.Authenticated -> {
+                    activeOwnerId = authState.user.id
+                    combine(
+                        workoutSessionRepository.observeSession(authState.user.id, sessionId),
+                        userPreferencesRepository.observePreferences(),
+                    ) { session, prefs ->
+                        if (session == null) {
+                            WorkoutResultUiState.Missing("Workout summary not found.")
+                        } else {
+                            mapSessionToResult(session, prefs.preferredWeightUnit, includeSimulated = isDemoEnvironment)
+                        }
                     }
                 }
             }
@@ -130,6 +151,7 @@ class WorkoutResultViewModel(
                     loadBadgeText = loadBadge,
                     modeBadgeText = modeBadge,
                     isSkipped = performed.isEmpty(),
+                    exerciseKey = WorkoutPerformanceAnalytics.stableExerciseKey(ex),
                 )
             }
 

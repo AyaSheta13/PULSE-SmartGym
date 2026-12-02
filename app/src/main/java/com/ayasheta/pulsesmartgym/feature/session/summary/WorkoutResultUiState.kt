@@ -13,6 +13,7 @@ data class ResultExerciseBreakdownUiModel(
     val loadBadgeText: String?,
     val modeBadgeText: String,
     val isSkipped: Boolean,
+    val exerciseKey: String = sessionExerciseId,
 )
 
 sealed interface WorkoutResultUiState {

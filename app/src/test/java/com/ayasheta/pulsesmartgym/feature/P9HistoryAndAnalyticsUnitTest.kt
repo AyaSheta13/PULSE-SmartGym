@@ -250,7 +250,7 @@ class P9HistoryAndAnalyticsUnitTest {
             todayProvider = { LocalDate.of(2026, 10, 22) }, zoneProvider = { zone },
         ))
         withTimeout(5_000) { progressVm1.uiState.first { it is TrainingProgressUiState.Populated } }
-        progressVm1.selectWeekOffset(1)
+        progressVm1.selectPeriod(com.ayasheta.pulsesmartgym.core.model.history.ProgressPeriod.MONTH)
         prefsRepo.updatePreferredWeightUnit(WeightUnit.LBS)
 
         val progressVm2 = track(TrainingProgressViewModel(
@@ -258,8 +258,8 @@ class P9HistoryAndAnalyticsUnitTest {
             todayProvider = { LocalDate.of(2026, 10, 22) }, zoneProvider = { zone },
         ))
         val restored = withTimeout(5_000) { progressVm2.uiState.first { it is TrainingProgressUiState.Populated } as TrainingProgressUiState.Populated }
-        assertEquals(1, restored.selectedWeekOffset)
-        assertTrue(restored.personalRecords.single().weightLabel.contains("lbs"))
+        assertEquals(com.ayasheta.pulsesmartgym.core.model.history.ProgressPeriod.MONTH, restored.selectedPeriod)
+        assertTrue(restored.exerciseProgressCards.single().weightSummaryLabel.contains("lbs"))
     }
 
     private fun epoch(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long =
@@ -357,20 +357,19 @@ class P9HistoryAndAnalyticsUnitTest {
 
         val state = ProgressUiMapper.mapToUiState(
             sessions = listOf(firstOnly, improved1, improved2, matched1, matched2),
-            weeklyTarget = 4,
             unit = WeightUnit.KG,
-            selectedWeekOffset = 0,
+            selectedPeriod = com.ayasheta.pulsesmartgym.core.model.history.ProgressPeriod.ALL_TIME,
+            includeSimulated = false,
             today = today,
             zoneId = zone,
         ) as TrainingProgressUiState.Populated
 
-        val firstRow = state.personalRecords.first { it.exerciseKey.endsWith("ex_first") }
-        val impRow = state.personalRecords.first { it.exerciseKey.endsWith("ex_imp") }
-        val matRow = state.personalRecords.first { it.exerciseKey.endsWith("ex_mat") }
-        assertTrue(firstRow.detailLabel.endsWith("First PR"))
-        assertTrue(impRow.detailLabel.endsWith("+12.5 kg PR"))
-        assertTrue(matRow.detailLabel.endsWith("Matched PR"))
-        assertEquals("Oct 20", matRow.dateLabel)
+        val firstRow = state.exerciseProgressCards.first { it.exerciseKey.endsWith("ex_first") }
+        val impRow = state.exerciseProgressCards.first { it.exerciseKey.endsWith("ex_imp") }
+        val matRow = state.exerciseProgressCards.first { it.exerciseKey.endsWith("ex_mat") }
+        assertNull(firstRow.progressionLabel)
+        assertEquals("+12.5 kg vs prior", impRow.progressionLabel)
+        assertEquals("Same load as prior", matRow.progressionLabel)
     }
 
     @Test
@@ -386,16 +385,16 @@ class P9HistoryAndAnalyticsUnitTest {
 
         val unknownCurrState = ProgressUiMapper.mapToUiState(
             sessions = listOf(prevKnown, currUnknown),
-            weeklyTarget = null,
             unit = WeightUnit.KG,
-            selectedWeekOffset = 0,
+            selectedPeriod = com.ayasheta.pulsesmartgym.core.model.history.ProgressPeriod.WEEK,
+            includeSimulated = false,
             today = today,
             zoneId = zone,
         ) as TrainingProgressUiState.Populated
         assertEquals("—", unknownCurrState.volumeCard.primaryValue)
         assertEquals("unmeasured", unknownCurrState.volumeCard.primaryUnit)
-        assertEquals("Unmeasured loads", unknownCurrState.volumeCard.deltaText)
-        assertEquals("Unmeasured (This Week)", unknownCurrState.chartHeaderVolumeText)
+        assertEquals("Load not recorded", unknownCurrState.volumeCard.subtitleText)
+        assertEquals("No measured load", unknownCurrState.volumeChartHeader)
 
         // Summary & Details also show "— volume" rather than "0 kg volume"
         val resUnknown = WorkoutResultViewModel.mapSessionToResult(currUnknown, WeightUnit.KG)
@@ -408,13 +407,13 @@ class P9HistoryAndAnalyticsUnitTest {
         val currKnown = session("s_ck", SessionStatus.COMPLETED, currStart, currStart + 600_000L, setCount = 2, fullReps = 10, loadKg = 50.0)
         val unknownPrevState = ProgressUiMapper.mapToUiState(
             sessions = listOf(prevUnknown, currKnown),
-            weeklyTarget = null,
             unit = WeightUnit.KG,
-            selectedWeekOffset = 0,
+            selectedPeriod = com.ayasheta.pulsesmartgym.core.model.history.ProgressPeriod.WEEK,
+            includeSimulated = false,
             today = today,
             zoneId = zone,
         ) as TrainingProgressUiState.Populated
-        assertEquals("Prior wk unmeasured", unknownPrevState.volumeCard.deltaText)
+        assertEquals("1.0", unknownPrevState.volumeCard.primaryValue)
 
         // 3. Partial measurement coverage (mixed known and null loads)
         val currMixed = WorkoutSession(
@@ -445,14 +444,14 @@ class P9HistoryAndAnalyticsUnitTest {
         )
         val partialState = ProgressUiMapper.mapToUiState(
             sessions = listOf(prevKnown, currMixed),
-            weeklyTarget = null,
             unit = WeightUnit.KG,
-            selectedWeekOffset = 0,
+            selectedPeriod = com.ayasheta.pulsesmartgym.core.model.history.ProgressPeriod.WEEK,
+            includeSimulated = false,
             today = today,
             zoneId = zone,
         ) as TrainingProgressUiState.Populated
-        assertEquals("Partial coverage", partialState.volumeCard.deltaText)
-        assertTrue(partialState.chartHeaderVolumeText.contains("(partial)"))
+        assertEquals("Partial load coverage", partialState.volumeCard.subtitleText)
+        assertTrue(partialState.volumeChartHeader.contains("(partial)"))
         assertTrue(WorkoutResultViewModel.mapSessionToResult(currMixed, WeightUnit.KG).volumeChipText.contains("(partial)"))
         assertTrue(SessionDetailsViewModel.mapToLoaded(currMixed, WeightUnit.KG, today, zone).volumeChipText.contains("(partial)"))
 
@@ -461,9 +460,9 @@ class P9HistoryAndAnalyticsUnitTest {
         assertEquals(VolumeCoverage.KNOWN_ZERO_VOLUME, WorkoutAnalytics.calculateVolumeCoverage(currZero.exercises.first().performedSets))
         val zeroState = ProgressUiMapper.mapToUiState(
             sessions = listOf(currZero),
-            weeklyTarget = null,
             unit = WeightUnit.KG,
-            selectedWeekOffset = 0,
+            selectedPeriod = com.ayasheta.pulsesmartgym.core.model.history.ProgressPeriod.WEEK,
+            includeSimulated = false,
             today = today,
             zoneId = zone,
         ) as TrainingProgressUiState.Populated
@@ -494,15 +493,13 @@ class P9HistoryAndAnalyticsUnitTest {
         val today = LocalDate.of(2026, 3, 10)
         val histWeekState = ProgressUiMapper.mapToUiState(
             sessions = listOf(sMon, sSun),
-            weeklyTarget = 4,
             unit = WeightUnit.LBS,
-            selectedWeekOffset = 1,
+            selectedPeriod = com.ayasheta.pulsesmartgym.core.model.history.ProgressPeriod.MONTH,
+            includeSimulated = false,
             today = today,
             zoneId = zone,
         ) as TrainingProgressUiState.Populated
-        assertFalse(histWeekState.chartHeaderVolumeText.contains("This Week"))
-        assertTrue(histWeekState.chartHeaderVolumeText.contains("Mar 2–8"))
-        assertTrue(histWeekState.chartHeaderVolumeText.contains("lbs"))
+        assertTrue(histWeekState.volumeChartHeader.contains("lbs"))
         assertEquals("4,409", histWeekState.volumeCard.primaryValue)
     }
 
