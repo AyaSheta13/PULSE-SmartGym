@@ -514,7 +514,7 @@ private fun ExerciseSensorSetupTabContent(
                     placement = sensorSetup.placement,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp),
+                        .height(220.dp),
                 )
                 BasicText(
                     text = sensorSetup.placementLabel,

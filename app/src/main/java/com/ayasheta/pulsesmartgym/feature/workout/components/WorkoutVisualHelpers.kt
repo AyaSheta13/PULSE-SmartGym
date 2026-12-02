@@ -131,6 +131,17 @@ fun resolveExerciseDetailIllustrationRes(
     }
 }
 
+@DrawableRes
+fun resolveSensorPlacementIllustrationRes(
+    placement: com.ayasheta.pulsesmartgym.core.model.motion.SensorPlacement,
+): Int = when (placement) {
+    com.ayasheta.pulsesmartgym.core.model.motion.SensorPlacement.FOREARM -> R.drawable.placement_illus_forearm
+    com.ayasheta.pulsesmartgym.core.model.motion.SensorPlacement.UPPER_ARM -> R.drawable.placement_illus_upper_arm
+    com.ayasheta.pulsesmartgym.core.model.motion.SensorPlacement.THIGH -> R.drawable.placement_illus_thigh
+    com.ayasheta.pulsesmartgym.core.model.motion.SensorPlacement.UPPER_BACK -> R.drawable.placement_illus_upper_back
+    com.ayasheta.pulsesmartgym.core.model.motion.SensorPlacement.SHANK -> R.drawable.placement_illus_shank
+}
+
 fun MuscleGroup.displayLabel(): String = when (this) {
     MuscleGroup.CHEST -> "Chest"
     MuscleGroup.BACK -> "Back"

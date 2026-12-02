@@ -43,9 +43,9 @@ enum class PulseTab(
     val icon: ImageVector,
     val selectedIcon: ImageVector,
 ) {
+    HOME(label = "Home", icon = Home, selectedIcon = HomeFilled),
     WORKOUTS(label = "Workouts", icon = Workouts, selectedIcon = Workouts),
     PROGRESS(label = "Progress", icon = ProgressChart, selectedIcon = ProgressChart),
-    HOME(label = "Home", icon = Home, selectedIcon = HomeFilled),
     HISTORY(label = "History", icon = HistoryClock, selectedIcon = HistoryClock),
     PROFILE(label = "Profile", icon = Profile, selectedIcon = ProfileFilled),
 }

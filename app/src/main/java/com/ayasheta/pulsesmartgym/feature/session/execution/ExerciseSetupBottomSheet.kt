@@ -9,7 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,16 +33,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.ayasheta.pulsesmartgym.feature.workout.components.resolveSensorPlacementIllustrationRes
 import androidx.compose.ui.unit.sp
 import com.ayasheta.pulsesmartgym.core.designsystem.component.button.Button as PulsePrimaryButton
 import com.ayasheta.pulsesmartgym.core.designsystem.component.progress.PulseLoadingIndicator
@@ -166,22 +164,23 @@ fun ExerciseSetupBottomSheet(
                     ),
                 )
 
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(Color(0xFFFAF8F7))
                         .border(BorderStroke(1.dp, Color(0xFFEDE8E2)), RoundedCornerShape(16.dp))
                         .padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     ExercisePlacementIllustration(
                         placement = guide.placement,
-                        modifier = Modifier.size(72.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(168.dp),
                     )
                     Column(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         BasicText(
@@ -462,40 +461,21 @@ fun ExercisePlacementIllustration(
     placement: SensorPlacement,
     modifier: Modifier = Modifier,
 ) {
-    val coral = WorkoutPalette.PrimaryCoral
-    val bodyColor = Color(0xFFD5CFC9)
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(Color.White)
-            .border(BorderStroke(1.dp, Color(0xFFEBE6E0)), RoundedCornerShape(12.dp)),
+            .border(BorderStroke(1.dp, Color(0xFFEBE6E0)), RoundedCornerShape(12.dp))
+            .padding(8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
-            val w = size.width
-            val h = size.height
-            // Minimalist human silhouette with highlighted sensor strap
-            drawCircle(color = bodyColor, radius = w * 0.10f, center = Offset(w * 0.5f, h * 0.14f))
-            drawLine(bodyColor, Offset(w * 0.5f, h * 0.24f), Offset(w * 0.5f, h * 0.58f), strokeWidth = 8f, cap = StrokeCap.Round)
-            // Arms
-            drawLine(bodyColor, Offset(w * 0.5f, h * 0.30f), Offset(w * 0.24f, h * 0.44f), strokeWidth = 6f, cap = StrokeCap.Round)
-            drawLine(bodyColor, Offset(w * 0.24f, h * 0.44f), Offset(w * 0.18f, h * 0.62f), strokeWidth = 5f, cap = StrokeCap.Round)
-            drawLine(bodyColor, Offset(w * 0.5f, h * 0.30f), Offset(w * 0.76f, h * 0.44f), strokeWidth = 6f, cap = StrokeCap.Round)
-            drawLine(bodyColor, Offset(w * 0.76f, h * 0.44f), Offset(w * 0.82f, h * 0.62f), strokeWidth = 5f, cap = StrokeCap.Round)
-            // Legs
-            drawLine(bodyColor, Offset(w * 0.5f, h * 0.58f), Offset(w * 0.36f, h * 0.90f), strokeWidth = 7f, cap = StrokeCap.Round)
-            drawLine(bodyColor, Offset(w * 0.5f, h * 0.58f), Offset(w * 0.64f, h * 0.90f), strokeWidth = 7f, cap = StrokeCap.Round)
-
-            val podCenter = when (placement) {
-                SensorPlacement.FOREARM -> Offset(w * 0.79f, h * 0.53f)
-                SensorPlacement.UPPER_ARM -> Offset(w * 0.65f, h * 0.38f)
-                SensorPlacement.THIGH -> Offset(w * 0.60f, h * 0.72f)
-                SensorPlacement.UPPER_BACK -> Offset(w * 0.50f, h * 0.36f)
-                SensorPlacement.SHANK -> Offset(w * 0.63f, h * 0.84f)
-            }
-            drawCircle(color = coral.copy(alpha = 0.25f), radius = w * 0.11f, center = podCenter)
-            drawCircle(color = coral, radius = w * 0.06f, center = podCenter)
-            drawCircle(color = Color.White, radius = w * 0.025f, center = podCenter, style = Stroke(width = 2f))
-        }
+        Image(
+            painter = painterResource(id = resolveSensorPlacementIllustrationRes(placement)),
+            contentDescription = "Sensor placement on ${placement.displayName}",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("exercise_placement_illustration"),
+        )
     }
 }
