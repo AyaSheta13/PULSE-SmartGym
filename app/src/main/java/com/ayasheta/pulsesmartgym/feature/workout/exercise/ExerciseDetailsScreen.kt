@@ -1,5 +1,7 @@
 package com.ayasheta.pulsesmartgym.feature.workout.exercise
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -24,8 +26,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,7 +46,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import com.ayasheta.pulsesmartgym.core.designsystem.component.generic.PulseTopAppBar
 import com.ayasheta.pulsesmartgym.core.designsystem.component.generic.PulseTopAppBarStyle
 import com.ayasheta.pulsesmartgym.core.designsystem.component.progress.PulseLoadingIndicator
@@ -149,11 +158,10 @@ fun ExerciseDetailsScreenContent(
                                 .padding(12.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Image(
-                                painter = painterResource(id = uiState.imageRes),
-                                contentDescription = "${uiState.name} illustration",
-                                contentScale = ContentScale.Fit,
-                                colorFilter = ColorFilter.tint(WorkoutPalette.TextPrimary),
+                            AnimatedExerciseDemo(
+                                frames = uiState.animationFrames,
+                                fallbackRes = uiState.imageRes,
+                                contentDescription = "${uiState.name} demonstration",
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .testTag("exercise_details_image"),
@@ -215,6 +223,51 @@ fun ExerciseDetailsScreenContent(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AnimatedExerciseDemo(
+    frames: List<Int>,
+    fallbackRes: Int,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+) {
+    val activeFrames = if (frames.isNotEmpty()) frames else listOf(fallbackRes)
+    var stepIndex by remember(activeFrames) { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(activeFrames, lifecycleOwner) {
+        if (activeFrames.size <= 1) return@LaunchedEffect
+        val sequence = if (activeFrames.size >= 3) {
+            listOf(0, 1, 2, 1)
+        } else {
+            activeFrames.indices.toList()
+        }
+        var cursor = 0
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                stepIndex = sequence[cursor % sequence.size]
+                delay(550L)
+                cursor++
+            }
+        }
+    }
+
+    val currentRes = activeFrames.getOrElse(stepIndex) { fallbackRes }
+    Crossfade(
+        targetState = currentRes,
+        animationSpec = tween(durationMillis = 260),
+        label = "exercise_demo_crossfade",
+        modifier = modifier,
+    ) { frameRes ->
+        Image(
+            painter = painterResource(id = frameRes),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            colorFilter = ColorFilter.tint(WorkoutPalette.TextPrimary),
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 

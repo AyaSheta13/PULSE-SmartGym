@@ -8,6 +8,7 @@ import com.ayasheta.pulsesmartgym.core.model.motion.PhysicalImuExerciseCatalog
 import com.ayasheta.pulsesmartgym.core.model.motion.SensorPlacement
 import com.ayasheta.pulsesmartgym.core.model.repository.ExerciseRepository
 import com.ayasheta.pulsesmartgym.feature.workout.components.displayLabel
+import com.ayasheta.pulsesmartgym.feature.workout.components.resolveExerciseAnimationFrames
 import com.ayasheta.pulsesmartgym.feature.workout.components.resolveExerciseDetailIllustrationRes
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +36,7 @@ sealed interface ExerciseDetailsUiState {
         @param:DrawableRes val imageRes: Int,
         val guide: ExerciseGuide,
         val sensorSetup: ExerciseSensorSetupUiModel,
+        val animationFrames: List<Int> = listOf(imageRes),
     ) : ExerciseDetailsUiState
 }
 
@@ -97,6 +99,7 @@ class ExerciseDetailsViewModel(
                     imageRes = resolveExerciseDetailIllustrationRes(match.imageKey, match.muscleGroup),
                     guide = ExerciseGuideCatalog.forExercise(match),
                     sensorSetup = resolveExerciseSensorSetup(match.id, match.muscleGroup),
+                    animationFrames = resolveExerciseAnimationFrames(match.imageKey, match.muscleGroup),
                 )
             }
         }
