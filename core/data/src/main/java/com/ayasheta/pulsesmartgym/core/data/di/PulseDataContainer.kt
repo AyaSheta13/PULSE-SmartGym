@@ -141,7 +141,7 @@ open class PulseDataContainer(
         RealBleDeviceDataSource(
             transport = AndroidBleTransport(appContext),
             initialConfig = BleProtocolConfig.pulseImuV1Config(),
-            captureWriter = PulseCaptureWriter(File(appContext.filesDir, "ble_captures")),
+            captureWriter = if (isDebuggable) PulseCaptureWriter(File(appContext.filesDir, "ble_captures")) else null,
             allowZeroTokenCompatibility = false,
         )
     }

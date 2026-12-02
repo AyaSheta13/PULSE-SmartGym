@@ -65,7 +65,7 @@ class V2_1DatabaseMigrationTest {
 
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.databaseBuilder(context, PulseDatabase::class.java, testDbName)
-            .addMigrations(PulseDatabase.MIGRATION_7_8)
+            .addMigrations(PulseDatabase.MIGRATION_7_8, PulseDatabase.MIGRATION_8_9)
             .allowMainThreadQueries()
             .build()
 

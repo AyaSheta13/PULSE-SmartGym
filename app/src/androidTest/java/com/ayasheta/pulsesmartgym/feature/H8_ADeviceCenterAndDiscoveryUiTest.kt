@@ -177,9 +177,8 @@ class H8_ADeviceCenterAndDiscoveryUiTest {
 
         composeRule.onNodeWithText("Healthy").assertIsDisplayed()
         composeRule.onNodeWithText("Active").assertIsDisplayed()
-        composeRule.onNodeWithText("Calibrated").assertIsDisplayed()
-        composeRule.onNodeWithText("Ready").assertIsDisplayed()
-        composeRule.onNodeWithTag("button_open_calibration_workflow").assertIsDisplayed()
+        composeRule.onNodeWithText("Start Workout with Auto-Tracking").assertIsDisplayed()
+        composeRule.onNodeWithTag("button_start_workout_auto_tracking").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodes(androidx.compose.ui.test.hasText("H2", substring = true)).fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodes(androidx.compose.ui.test.hasText("BLE GATT", substring = true)).fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodes(androidx.compose.ui.test.hasText("Developer", substring = true)).fetchSemanticsNodes().size)

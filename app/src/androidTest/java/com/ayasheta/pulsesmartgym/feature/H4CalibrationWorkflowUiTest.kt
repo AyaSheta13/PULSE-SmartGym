@@ -74,6 +74,7 @@ class H4CalibrationWorkflowUiTest {
             lateinit var sessionId: String
             lateinit var exerciseId: String
             runBlocking {
+                base.exerciseRepository.observeAll().first { it.isNotEmpty() }
                 val guest = (base.authRepository.continueAsGuest() as DomainResult.Success).data
                 val plan = (
                     base.workoutPlanRepository.createPlan(
@@ -139,11 +140,11 @@ class H4CalibrationWorkflowUiTest {
                 (vm.uiState.value as? SetExecutionUiState.Active)?.exerciseSetupSheet?.visible == true
             }
 
-            composeRule.onNodeWithTag("sheet_exercise_setup").assertIsDisplayed()
-            composeRule.onNodeWithTag("exercise_placement_illustration").assertIsDisplayed()
-            composeRule.onNodeWithText("Starting Posture", substring = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("exercise_setup_sheet").assertIsDisplayed()
+            composeRule.onNodeWithTag("exercise_placement_illustration", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithText("Starting Posture", substring = true, useUnmergedTree = true).assertIsDisplayed()
 
-            composeRule.onNodeWithTag("button_exercise_setup_test_rep").performScrollTo().performClick()
+            composeRule.onNodeWithTag("button_setup_test_rep").performScrollTo().performClick()
             composeRule.waitUntil(6_000) {
                 (vm.uiState.value as? SetExecutionUiState.Active)?.exerciseSetupSheet?.stage ==
                     ExerciseSetupStage.TEST_REP_WAITING
@@ -155,7 +156,7 @@ class H4CalibrationWorkflowUiTest {
                     ExerciseSetupStage.TEST_REP_DETECTED
             }
 
-            composeRule.onNodeWithTag("button_exercise_setup_start_set").performScrollTo().performClick()
+            composeRule.onNodeWithTag("button_setup_start_set").performScrollTo().performClick()
             composeRule.waitUntil(5_000) {
                 val active = vm.uiState.value as? SetExecutionUiState.Active
                 active?.phase == SetExecutionPhase.InProgress && !active.exerciseSetupSheet.visible

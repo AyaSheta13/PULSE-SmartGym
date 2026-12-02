@@ -999,17 +999,23 @@ fun rememberPulseEntryProvider(
                     navigator.selectTab(PulseTab.WORKOUTS)
                 }
             },
-            showDeveloperDiagnostics = false,
-            onOpenDeveloperDiagnostics = { navigator.navigate(HardwareDiagnostics) },
+            showDeveloperDiagnostics = isDebugEntryEnabled,
+            onOpenDeveloperDiagnostics = {
+                if (isDebugEntryEnabled) {
+                    navigator.navigate(HardwareDiagnostics)
+                }
+            },
         )
     }
 
     entry<HardwareDiagnostics> {
-        HardwareDiagnosticsScreen(
-            deviceRepository = dataContainer.deviceRepository,
-            realBleDeviceDataSource = dataContainer.realBleDeviceDataSource,
-            onBackClick = { navigator.navigateBack() },
-        )
+        if (isDebugEntryEnabled) {
+            HardwareDiagnosticsScreen(
+                deviceRepository = dataContainer.deviceRepository,
+                realBleDeviceDataSource = dataContainer.realBleDeviceDataSource,
+                onBackClick = { navigator.navigateBack() },
+            )
+        }
     }
 
     entry<DeviceDiscovery> {

@@ -46,6 +46,7 @@ class TrainingProgressViewModel(
         } ?: ProgressPeriod.WEEK,
     )
     private val refreshTrigger = MutableStateFlow(0)
+    private var activeOwnerId: String? = null
 
     init {
         observeProgress()
@@ -77,10 +78,18 @@ class TrainingProgressViewModel(
             ) { auth, _ -> auth }
                 .flatMapLatest { authState ->
                     when (authState) {
-                        AuthState.Initializing -> flowOf(TrainingProgressUiState.Loading)
-                        AuthState.Unauthenticated -> flowOf(TrainingProgressUiState.SignedOut)
+                        AuthState.Initializing -> {
+                            activeOwnerId = null
+                            flowOf(TrainingProgressUiState.Loading)
+                        }
+                        AuthState.Unauthenticated -> {
+                            activeOwnerId = null
+                            flowOf(TrainingProgressUiState.SignedOut)
+                        }
                         is AuthState.Authenticated -> {
                             val ownerId = authState.user.id
+                            val ownerChanged = activeOwnerId != ownerId
+                            activeOwnerId = ownerId
                             combine(
                                 workoutHistoryRepository.observeFinishedSessions(ownerId),
                                 userPreferencesRepository.observePreferences(),
@@ -95,7 +104,7 @@ class TrainingProgressViewModel(
                                     zoneId = zoneProvider(),
                                 )
                             }.onStart {
-                                if (_uiState.value is TrainingProgressUiState.Loading) {
+                                if (ownerChanged || _uiState.value is TrainingProgressUiState.Loading) {
                                     emit(TrainingProgressUiState.Loading)
                                 }
                             }.catch { throwable ->

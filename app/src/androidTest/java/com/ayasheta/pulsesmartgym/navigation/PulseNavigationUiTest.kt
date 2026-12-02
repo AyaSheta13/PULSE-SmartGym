@@ -48,7 +48,7 @@ class PulseNavigationUiTest {
             )
         }
 
-        composeRule.onNodeWithText("Training Progress").assertIsDisplayed()
+        composeRule.onNodeWithTag("training_progress_screen").assertIsDisplayed()
 
         // Switch to HistoryTab
         composeRule.onNodeWithText(PulseTab.HISTORY.label).performClick()
@@ -56,7 +56,7 @@ class PulseNavigationUiTest {
 
         // Switch back to ProgressTab -> Training Progress is preserved
         composeRule.onNodeWithText(PulseTab.PROGRESS.label).performClick()
-        composeRule.onNodeWithText("Training Progress").assertIsDisplayed()
+        composeRule.onNodeWithTag("training_progress_screen").assertIsDisplayed()
 
         // Switch back to HistoryTab -> Workout History is preserved
         composeRule.onNodeWithText(PulseTab.HISTORY.label).performClick()
@@ -246,11 +246,11 @@ class PulseActivityRecreationUiTest {
             }.getOrDefault(false)
         }
         activityRule.onNodeWithText(PulseTab.PROGRESS.label).performClick()
-        activityRule.onNodeWithText("Training Progress").assertIsDisplayed()
+        activityRule.onNodeWithTag("training_progress_screen").assertIsDisplayed()
 
         activityRule.activityRule.scenario.recreate()
         activityRule.waitForIdle()
 
-        activityRule.onNodeWithText("Training Progress").assertIsDisplayed()
+        activityRule.onNodeWithTag("training_progress_screen").assertIsDisplayed()
     }
 }

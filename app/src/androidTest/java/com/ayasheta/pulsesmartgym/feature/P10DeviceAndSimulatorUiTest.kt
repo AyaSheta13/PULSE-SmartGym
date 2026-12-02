@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.ayasheta.pulsesmartgym.MainActivity
@@ -98,34 +99,21 @@ class P10DeviceAndSimulatorUiTest {
         activityRule.onNodeWithText("Connected (Sim)").assertIsDisplayed()
         activityRule.onAllNodesWithText("Start").onFirst().performScrollTo().performClick()
         activityRule.waitUntil(5_000) {
-            runCatching { activityRule.onNodeWithTag("button_set_calibrate_imu").assertExists(); true }.getOrDefault(false)
+            runCatching { activityRule.onNodeWithTag("exercise_setup_sheet").assertExists(); true }.getOrDefault(false)
         }
-        activityRule.onNodeWithTag("button_set_calibrate_imu").performClick()
+        activityRule.onNodeWithTag("button_setup_test_rep").performScrollTo().performClick()
         activityRule.waitUntil(5_000) {
-            runCatching { activityRule.onNodeWithTag("button_cal_proceed_hold_still").assertExists(); true }.getOrDefault(false)
+            runCatching { activityRule.onNodeWithTag("button_sim_test_rep").assertExists(); true }.getOrDefault(false)
         }
-        activityRule.onNodeWithTag("button_cal_proceed_hold_still").performScrollTo().performClick()
+        activityRule.onNodeWithTag("button_sim_test_rep").performScrollTo().performClick()
         activityRule.waitUntil(8_000) {
-            runCatching { activityRule.onNodeWithTag("button_sim_motion_check_rep").assertExists(); true }.getOrDefault(false)
+            runCatching { activityRule.onNodeWithTag("button_setup_start_set").assertExists(); true }.getOrDefault(false)
         }
-        activityRule.onNodeWithTag("button_sim_motion_check_rep").performScrollTo().performClick()
-        activityRule.waitUntil(8_000) {
-            runCatching { activityRule.onNodeWithTag("button_cal_start_workout").assertExists(); true }.getOrDefault(false)
-        }
-        activityRule.onNodeWithTag("button_cal_start_workout").performScrollTo().performClick()
-        activityRule.waitUntil(5_000) {
-            runCatching { activityRule.onNodeWithTag("button_set_execution_primary").assertExists(); true }.getOrDefault(false)
-        }
-        activityRule.onNodeWithText("Connected (Sim)").assertIsDisplayed()
-        activityRule.onNodeWithTag("button_set_execution_primary").assertIsDisplayed()
-        val readyLiveBounds = activityRule.onNodeWithTag("set_execution_live_performance").getUnclippedBoundsInRoot()
-        activityRule.onNodeWithTag("button_set_execution_primary").performClick()
+        activityRule.onNodeWithTag("button_setup_start_set").performScrollTo().performClick()
         activityRule.waitUntil(5_000) {
             runCatching { activityRule.onNodeWithText("Finish Set").assertExists(); true }.getOrDefault(false)
         }
         activityRule.onNodeWithText("Connected (Sim)").assertIsDisplayed()
-        val inProgressLiveBounds = activityRule.onNodeWithTag("set_execution_live_performance").getUnclippedBoundsInRoot()
-        assertEquals(readyLiveBounds.top.value, inProgressLiveBounds.top.value, 1.5f)
 
         // 4. Emit 8 simulated reps -> simulate connection loss -> recovery sheet -> Continue Manually -> add 2 -> Finish Set
         repeat(8) {
@@ -152,10 +140,18 @@ class P10DeviceAndSimulatorUiTest {
         activityRule.onNodeWithTag("button_set_execution_primary").performClick()
 
         // 5. Rest timer -> Skip Rest -> End Workout Early -> Summary -> Back to Home (exits simulation)
-        activityRule.waitUntil(5_000) {
-            runCatching { activityRule.onNodeWithText("Skip Rest").assertExists(); true }.getOrDefault(false)
+        activityRule.waitUntil(8_000) {
+            if (runCatching { activityRule.onNodeWithText("Skip Rest").assertExists(); true }.getOrDefault(false)) {
+                true
+            } else {
+                runCatching {
+                    activityRule.onAllNodes(androidx.compose.ui.test.hasScrollAction()).onFirst()
+                        .performScrollToNode(androidx.compose.ui.test.hasText("Skip Rest"))
+                }
+                runCatching { activityRule.onNodeWithText("Skip Rest").assertExists(); true }.getOrDefault(false)
+            }
         }
-        activityRule.onNodeWithText("Skip Rest").performClick()
+        activityRule.onNodeWithText("Skip Rest").performScrollTo().performClick()
         activityRule.waitUntil(5_000) {
             runCatching { activityRule.onNodeWithTag("button_end_workout").assertExists(); true }.getOrDefault(false)
         }
@@ -281,25 +277,9 @@ class P10DeviceAndSimulatorUiTest {
         }
         activityRule.onAllNodesWithText("Start").onFirst().performScrollTo().performClick()
         activityRule.waitUntil(5_000) {
-            runCatching { activityRule.onNodeWithTag("button_set_calibrate_imu").assertExists(); true }.getOrDefault(false)
+            runCatching { activityRule.onNodeWithTag("exercise_setup_sheet").assertExists(); true }.getOrDefault(false)
         }
-        activityRule.onNodeWithTag("button_set_calibrate_imu").performClick()
-        activityRule.waitUntil(5_000) {
-            runCatching { activityRule.onNodeWithTag("button_cal_proceed_hold_still").assertExists(); true }.getOrDefault(false)
-        }
-        activityRule.onNodeWithTag("button_cal_proceed_hold_still").performScrollTo().performClick()
-        activityRule.waitUntil(8_000) {
-            runCatching { activityRule.onNodeWithTag("button_sim_motion_check_rep").assertExists(); true }.getOrDefault(false)
-        }
-        activityRule.onNodeWithTag("button_sim_motion_check_rep").performScrollTo().performClick()
-        activityRule.waitUntil(8_000) {
-            runCatching { activityRule.onNodeWithTag("button_cal_start_workout").assertExists(); true }.getOrDefault(false)
-        }
-        activityRule.onNodeWithTag("button_cal_start_workout").performScrollTo().performClick()
-        activityRule.waitUntil(5_000) {
-            runCatching { activityRule.onNodeWithTag("button_set_execution_primary").assertExists(); true }.getOrDefault(false)
-        }
-        activityRule.onNodeWithTag("button_set_execution_primary").performClick()
+        activityRule.onNodeWithTag("button_setup_skip_start").performScrollTo().performClick()
         activityRule.waitUntil(5_000) {
             runCatching { activityRule.onNodeWithText("Finish Set").assertExists(); true }.getOrDefault(false)
         }
@@ -334,10 +314,18 @@ class P10DeviceAndSimulatorUiTest {
         }
         activityRule.onAllNodesWithText("4").onFirst().assertIsDisplayed()
         activityRule.onNodeWithTag("button_set_execution_primary").performClick()
-        activityRule.waitUntil(5_000) {
-            runCatching { activityRule.onNodeWithText("Skip Rest").assertExists(); true }.getOrDefault(false)
+        activityRule.waitUntil(8_000) {
+            if (runCatching { activityRule.onNodeWithText("Skip Rest").assertExists(); true }.getOrDefault(false)) {
+                true
+            } else {
+                runCatching {
+                    activityRule.onAllNodes(androidx.compose.ui.test.hasScrollAction()).onFirst()
+                        .performScrollToNode(androidx.compose.ui.test.hasText("Skip Rest"))
+                }
+                runCatching { activityRule.onNodeWithText("Skip Rest").assertExists(); true }.getOrDefault(false)
+            }
         }
-        activityRule.onNodeWithText("Skip Rest").performClick()
+        activityRule.onNodeWithText("Skip Rest").performScrollTo().performClick()
         activityRule.waitUntil(5_000) {
             runCatching { activityRule.onNodeWithTag("button_end_workout").assertExists(); true }.getOrDefault(false)
         }

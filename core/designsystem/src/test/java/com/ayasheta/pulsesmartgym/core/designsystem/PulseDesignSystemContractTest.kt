@@ -28,7 +28,7 @@ class PulseDesignSystemContractTest {
     @Test
     fun pulseBottomNavTabs_matchFiveApprovedDestinations() {
         assertEquals(
-            listOf("Workouts", "Progress", "Home", "History", "Profile"),
+            listOf("Home", "Workouts", "Progress", "History", "Profile"),
             PulseTab.entries.map { it.label },
         )
     }

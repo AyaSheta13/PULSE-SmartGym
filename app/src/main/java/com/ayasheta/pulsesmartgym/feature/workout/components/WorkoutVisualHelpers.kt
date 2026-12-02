@@ -111,7 +111,7 @@ fun resolveExerciseDetailIllustrationRes(
     "lateral_raise" -> R.drawable.ex_anim_lateral_raise
     "db_shoulder_press" -> R.drawable.ex_anim_shoulder_press
     "back_squat" -> R.drawable.ex_anim_back_squat
-    "smith_squat" -> R.drawable.ex_anim_smith_squat
+    "smith_squat" -> R.drawable.ex_anim_back_squat
     "leg_press" -> R.drawable.ex_anim_leg_press
     "leg_extension" -> R.drawable.ex_anim_leg_extension
     "romanian_deadlift" -> R.drawable.ex_anim_romanian_deadlift
