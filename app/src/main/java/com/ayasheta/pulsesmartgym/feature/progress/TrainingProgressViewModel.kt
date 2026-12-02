@@ -95,7 +95,9 @@ class TrainingProgressViewModel(
                                     zoneId = zoneProvider(),
                                 )
                             }.onStart {
-                                emit(TrainingProgressUiState.Loading)
+                                if (_uiState.value is TrainingProgressUiState.Loading) {
+                                    emit(TrainingProgressUiState.Loading)
+                                }
                             }.catch { throwable ->
                                 emit(TrainingProgressUiState.Error(throwable.message ?: "Unable to load progress."))
                             }
