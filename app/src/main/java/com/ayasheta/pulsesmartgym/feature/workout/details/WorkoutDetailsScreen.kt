@@ -444,15 +444,21 @@ private fun WorkoutDetailExerciseCard(
                     .testTag("details_expanded_body_${exercise.occurrenceId}"),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Image(
-                    painter = painterResource(id = exercise.photoRes),
-                    contentDescription = exercise.name,
-                    contentScale = ContentScale.Crop,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(160.dp)
-                        .clip(RoundedCornerShape(12.dp)),
-                )
+                        .height(196.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF1A1B1E)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = painterResource(id = exercise.photoRes),
+                        contentDescription = exercise.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
