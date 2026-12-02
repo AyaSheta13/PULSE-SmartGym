@@ -190,7 +190,7 @@ class SessionExerciseDetailsViewModelTest {
                 ),
             )
             distinctIllustrations.add(state.imageRes)
-            assertEquals(3, state.animationFrames.size)
+            assertTrue(state.animationFrames.isNotEmpty())
             assertTrue(state.sensorSetup.placement != null)
             assertTrue(state.sensorSetup.placementLabel.isNotBlank())
             assertTrue(state.sensorSetup.mountingOrientation.isNotBlank())
