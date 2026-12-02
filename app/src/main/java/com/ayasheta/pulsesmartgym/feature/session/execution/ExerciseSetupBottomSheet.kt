@@ -458,7 +458,7 @@ private fun SetupSecondaryButton(
 }
 
 @Composable
-private fun ExercisePlacementIllustration(
+fun ExercisePlacementIllustration(
     placement: SensorPlacement,
     modifier: Modifier = Modifier,
 ) {

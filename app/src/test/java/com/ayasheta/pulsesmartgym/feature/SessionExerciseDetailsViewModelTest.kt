@@ -165,6 +165,41 @@ class SessionExerciseDetailsViewModelTest {
     }
 
     @Test
+    fun allSeededExercises_useUnifiedIllustrations_andPopulateSensorSetup() = runBlocking {
+        val exerciseRepo = TestExerciseRepo()
+        val distinctIllustrations = mutableSetOf<Int>()
+        for (entity in ExerciseCatalogSeed.defaultExercises) {
+            val vm = track(
+                com.ayasheta.pulsesmartgym.feature.workout.exercise.ExerciseDetailsViewModel(
+                    exerciseId = entity.id,
+                    exerciseRepository = exerciseRepo,
+                ),
+            )
+            val state = vm.uiState.first { it !is ExerciseDetailsUiState.Loading } as ExerciseDetailsUiState.Loaded
+            assertEquals(
+                com.ayasheta.pulsesmartgym.feature.workout.components.resolveExerciseDetailIllustrationRes(
+                    entity.imageKey,
+                    entity.muscleGroup,
+                ),
+                state.imageRes,
+            )
+            assertTrue(
+                state.imageRes != com.ayasheta.pulsesmartgym.feature.workout.components.resolveExerciseThumbnailRes(
+                    entity.imageKey,
+                    entity.muscleGroup,
+                ),
+            )
+            distinctIllustrations.add(state.imageRes)
+            assertTrue(state.sensorSetup.placement != null)
+            assertTrue(state.sensorSetup.placementLabel.isNotBlank())
+            assertTrue(state.sensorSetup.mountingOrientation.isNotBlank())
+            assertTrue(state.sensorSetup.startingPosture.isNotBlank())
+            assertTrue(state.sensorSetup.connectionGuidance.isNotBlank())
+        }
+        assertEquals(ExerciseCatalogSeed.defaultExercises.size, distinctIllustrations.size)
+    }
+
+    @Test
     fun missingCatalogDefinition_fallsBackSafelyWithoutLosingSessionAccess() = runBlocking {
         val authRepo = TestAuthRepo(AuthState.Authenticated(AuthUser("owner_1", "Aya", "guest@pulse.test", true)))
         val sessionRepo = TestSessionRepo()

@@ -97,6 +97,40 @@ fun resolveExerciseThumbnailRes(
     }
 }
 
+@DrawableRes
+fun resolveExerciseDetailIllustrationRes(
+    imageKey: String?,
+    muscleGroup: MuscleGroup? = null,
+): Int = when (imageKey?.removePrefix("ex_")) {
+    "bench_press" -> R.drawable.ex_illus_bench_press
+    "db_flat_press" -> R.drawable.ex_illus_db_flat_press
+    "cable_row" -> R.drawable.ex_illus_cable_row
+    "cable_fly" -> R.drawable.ex_illus_cable_fly
+    "bicep_curl" -> R.drawable.ex_illus_bicep_curl
+    "db_preacher_curl" -> R.drawable.ex_illus_preacher_curl
+    "lateral_raise" -> R.drawable.ex_illus_lateral_raise
+    "db_shoulder_press" -> R.drawable.ex_illus_shoulder_press
+    "back_squat" -> R.drawable.ex_illus_back_squat
+    "smith_squat" -> R.drawable.ex_illus_smith_squat
+    "leg_press" -> R.drawable.ex_illus_leg_press
+    "leg_extension" -> R.drawable.ex_illus_leg_extension
+    "romanian_deadlift" -> R.drawable.ex_illus_romanian_deadlift
+    "db_incline_press" -> R.drawable.ex_illus_incline_press
+    "barbell_row" -> R.drawable.ex_illus_barbell_row
+    "lat_pulldown" -> R.drawable.ex_illus_lat_pulldown
+    "calf_raise" -> R.drawable.ex_illus_calf_raise
+    "tricep_pushdown" -> R.drawable.ex_illus_tricep_pushdown
+    else -> when (muscleGroup) {
+        MuscleGroup.CHEST -> R.drawable.ex_illus_bench_press
+        MuscleGroup.BACK -> R.drawable.ex_illus_lat_pulldown
+        MuscleGroup.SHOULDERS -> R.drawable.ex_illus_lateral_raise
+        MuscleGroup.BICEPS -> R.drawable.ex_illus_bicep_curl
+        MuscleGroup.TRICEPS -> R.drawable.ex_illus_tricep_pushdown
+        MuscleGroup.LEGS -> R.drawable.ex_illus_back_squat
+        MuscleGroup.CORE, MuscleGroup.FULL_BODY, null -> R.drawable.ex_illus_bench_press
+    }
+}
+
 fun MuscleGroup.displayLabel(): String = when (this) {
     MuscleGroup.CHEST -> "Chest"
     MuscleGroup.BACK -> "Back"

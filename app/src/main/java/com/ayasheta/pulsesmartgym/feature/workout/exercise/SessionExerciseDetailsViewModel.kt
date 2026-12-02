@@ -11,7 +11,7 @@ import com.ayasheta.pulsesmartgym.core.model.repository.AuthRepository
 import com.ayasheta.pulsesmartgym.core.model.repository.ExerciseRepository
 import com.ayasheta.pulsesmartgym.core.model.repository.WorkoutSessionRepository
 import com.ayasheta.pulsesmartgym.feature.workout.components.displayLabel
-import com.ayasheta.pulsesmartgym.feature.workout.components.resolveExerciseThumbnailRes
+import com.ayasheta.pulsesmartgym.feature.workout.components.resolveExerciseDetailIllustrationRes
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -67,8 +67,9 @@ class SessionExerciseDetailsViewModel(
                         bodyPartLabel = resolved.muscleGroup.displayLabel(),
                         equipmentLabel = resolved.equipment.displayLabel(),
                         categoryLabel = resolved.trackingCategory.displayLabel(),
-                        imageRes = resolveExerciseThumbnailRes(resolved.imageKey, resolved.muscleGroup),
+                        imageRes = resolveExerciseDetailIllustrationRes(resolved.imageKey, resolved.muscleGroup),
                         guide = ExerciseGuideCatalog.forExercise(resolved),
+                        sensorSetup = resolveExerciseSensorSetup(resolved.id, resolved.muscleGroup),
                     )
                 }
             }
